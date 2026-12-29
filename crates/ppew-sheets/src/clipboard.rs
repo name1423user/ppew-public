@@ -208,6 +208,10 @@ impl Book {
             self.notice = Some(CUT_FILTERED.to_string());
             return None;
         }
+        if cut && self.in_pivot(self.active, &rect) {
+            self.notice = Some(crate::pivot_ui::INTO_PIVOT.to_string());
+            return None;
+        }
         let doc = self.doc.as_ref()?;
         let sheet = self.active as u32;
         let text = if visible_only {
@@ -328,6 +332,17 @@ impl Book {
         let height = size.0.max(rect.r1 - rect.r0 + 1).max(1);
         if self.has_filtered(rect.r0, rect.r0 + height - 1) {
             self.notice = Some(INTO_FILTERED.to_string());
+            return false;
+        }
+        // 書式だけの貼り付けは値を変えないので通す（Excel と同じ）
+        let width = size.1.max(rect.c1 - rect.c0 + 1).max(1);
+        let to = Rect {
+            r1: rect.r0 + height - 1,
+            c1: rect.c0 + width - 1,
+            ..rect
+        };
+        if kind != PasteKind::Formats && self.in_pivot(self.active, &to) {
+            self.notice = Some(crate::pivot_ui::INTO_PIVOT.to_string());
             return false;
         }
         let Some(doc) = &mut self.doc else {

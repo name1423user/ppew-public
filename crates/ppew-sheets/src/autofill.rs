@@ -148,6 +148,10 @@ impl Book {
             self.notice = Some(crate::clipboard::INTO_FILTERED.into());
             return false;
         }
+        if self.in_pivot(self.active, &f.to) || self.in_pivot(self.active, &f.from) {
+            self.notice = Some(crate::pivot_ui::INTO_PIVOT.into());
+            return false;
+        }
         let edit = Edit::AutoFill {
             sheet: self.active as u32,
             from: crate::clipboard::cell_range(&f.from),
@@ -170,6 +174,10 @@ impl Book {
         let rect = self.sel.rect(self.state.sel);
         if self.has_filtered(rect.r0, rect.r1) {
             self.notice = Some(crate::clipboard::INTO_FILTERED.into());
+            return false;
+        }
+        if self.in_pivot(self.active, &rect) {
+            self.notice = Some(crate::pivot_ui::INTO_PIVOT.into());
             return false;
         }
         let range = crate::clipboard::cell_range(&rect);

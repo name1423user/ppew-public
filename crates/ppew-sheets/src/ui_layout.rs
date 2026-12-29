@@ -147,6 +147,16 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// 1 セル (行, 列)。
+    pub fn cell((r, c): (usize, usize)) -> Self {
+        Self {
+            r0: r,
+            c0: c,
+            r1: r,
+            c1: c,
+        }
+    }
+
     pub fn contains(&self, r: usize, c: usize) -> bool {
         (self.r0..=self.r1).contains(&r) && (self.c0..=self.c1).contains(&c)
     }
