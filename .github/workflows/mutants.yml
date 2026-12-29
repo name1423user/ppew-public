@@ -145,8 +145,8 @@ jobs:
           args=(--package "$PKG" --shard "$SHARD/$TOTAL" --no-shuffle --output target/mut)
           for f in $FILES; do args+=(-f "$f"); done
           # 変異で止まらなくなったテストがメモリを食い尽くすと、ランナーごと落ちて結果が残らない。
-          # テストの実行だけ1プロセス 3GiB で失敗させる（4つ並んでも 16GiB に収まる。ビルドには掛けない）
-          if [ "$RUNNER_OS" = "Linux" ]; then export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --as=3221225472"; fi
+          # テストの実行だけ1プロセス 4GiB で失敗させる（4つ並んで 16GiB。3GiB は pdfcore の正しいテストが落ちる。ビルドには掛けない）
+          if [ "$RUNNER_OS" = "Linux" ]; then export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --as=4294967296"; fi
           set +e
           cargo mutants "${args[@]}"
           code=$?
