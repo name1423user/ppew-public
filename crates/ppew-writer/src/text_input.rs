@@ -435,11 +435,27 @@ impl TextInput {
     /// 選択を使わない、文書全体への操作（表の行と列・ページ設定・承諾など）。セルの中でも行える。
     pub fn edit_document(&mut self, f: impl FnOnce(&mut Editor) -> Result<(), EditError>) -> bool {
         let before = self.editor.document().body.len();
+        let picked = self.has_selection().then(|| self.selected_texts());
         let ok = self.allowed() && self.run(|ed, _| f(ed));
         if ok {
             self.settle(before);
+            // 選んでいた所の文字が変わったら（置換など）、古い番号の選択は残さない（打つと別の字が消える）。
+            if picked.is_some_and(|p| p != self.selected_texts()) {
+                self.put(self.selection().0);
+            }
         }
         ok
+    }
+
+    /// 選択にかかる段落の文字（段落でないブロックは空）。
+    fn selected_texts(&self) -> Vec<String> {
+        let (from, to) = self.selection();
+        let text = |b: &Block| match b {
+            Block::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+            _ => String::new(),
+        };
+        let blocks = self.blocks().get(from.block..=to.block);
+        blocks.unwrap_or_default().iter().map(text).collect()
     }
 
     /// 本文の位置が要る操作（表・画像・脚注・目次を入れるなど）。`f` に選択の本文での範囲を渡す。
@@ -1071,10 +1087,12 @@ impl TextInput {
         }
         let like = if self.is_composing() {
             self.drop_marked()
-        } else if self.delete_selection() {
-            self.pending.take()
         } else {
-            return;
+            let like = self.selected_like();
+            if !self.delete_selection() {
+                return;
+            }
+            self.pending.take().or_else(|| self.differing(like))
         };
         self.typing = None;
         let text: String = norm(text).replace('\n', "");
@@ -1094,10 +1112,11 @@ impl TextInput {
         let like = if composed {
             self.drop_marked()
         } else if self.has_selection() {
+            let like = self.selected_like();
             if !self.delete_selection() {
                 return;
             }
-            None
+            self.differing(like)
         } else {
             self.pending.take()
         };
@@ -1322,8 +1341,13 @@ impl TextInput {
         if let Some(r) = &self.pending {
             return r.clone();
         }
-        let r = match self.blocks().get(self.head.block) {
-            Some(Block::Paragraph(p)) => toolbar_state::run_at(&p.runs, self.head.offset),
+        self.format_before(self.head)
+    }
+
+    /// `pos` の直前の文字の、文字の書式。
+    fn format_before(&self, pos: Pos) -> Run {
+        let r = match self.blocks().get(pos.block) {
+            Some(Block::Paragraph(p)) => toolbar_state::run_at(&p.runs, pos.offset),
             _ => None,
         };
         r.map_or_else(Run::default, |r| Run {
@@ -1337,6 +1361,22 @@ impl TextInput {
             color: r.color.clone(),
             ..Default::default()
         })
+    }
+
+    /// 選択の最初の文字の書式（上から打つ字に引き継ぐ）。段落の末尾から始まる選択は `None`。
+    fn selected_like(&self) -> Option<Run> {
+        let (from, _) = self.selection();
+        (from.offset < self.len(from.block)).then(|| {
+            self.format_before(Pos {
+                offset: from.offset + 1,
+                ..from
+            })
+        })
+    }
+
+    /// 消した後にそのまま打つと付く書式と違うときだけ返す。
+    fn differing(&self, like: Option<Run>) -> Option<Run> {
+        like.filter(|l| *l != self.format_before(self.head))
     }
 
     /// 何も選んでいないときの書式: 次に打つ文字の分として覚える（変換中は変えない）。
@@ -1745,6 +1785,39 @@ mod tests {
         typed(&mut t, "x");
         t.undo();
         assert_eq!(t.text(), "abc");
+    }
+
+    #[test]
+    fn replacing_elsewhere_drops_a_selection_whose_text_moved() {
+        let mut t = blank();
+        t.commit("abcabc");
+        let at = |offset| Pos { block: 0, offset };
+        t.select(at(3), at(6));
+        assert!(t.edit_document(|e| {
+            e.replace_all("abc", "z", &Default::default()).map(drop)
+        }));
+        assert!(!t.has_selection());
+    }
+
+    #[test]
+    fn typing_over_a_selection_keeps_its_format() {
+        let mut t = blank();
+        t.commit("a");
+        t.toggle(true);
+        t.commit("bc");
+        let at = |offset| Pos { block: 0, offset };
+        for compose in [false, true] {
+            t.select(at(1), at(3));
+            if compose {
+                t.set_marked("か");
+            }
+            t.commit("de");
+            let Block::Paragraph(p) = &t.blocks()[0] else {
+                panic!()
+            };
+            let bold: String = p.runs.iter().filter(|r| r.bold).map(|r| &*r.text).collect();
+            assert_eq!(bold, "de");
+        }
     }
 
     #[test]
