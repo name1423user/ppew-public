@@ -739,8 +739,13 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         }
         Align(_) if ctx.kind == PanelKind::Slide => Err("図形を選んでから使ってください"),
         Text(_) | Quick(_) if !ctx.has_text => Err("文字のある図形を選んでから使ってください"),
-        Fill(_) | Line(_) if !matches!(ctx.kind, PanelKind::Shape(_) | PanelKind::Text(_)) => {
-            Err("図形を1つ選んでから使ってください")
+        Fill(_) | Line(_)
+            if !matches!(
+                ctx.kind,
+                PanelKind::Shape(_) | PanelKind::Text(_) | PanelKind::Multi
+            ) =>
+        {
+            Err("図形を選んでから使ってください")
         }
         Focus(Field::X | Field::Y | Field::Width | Field::Height) if !single => {
             Err("図形を1つ選んでから使ってください")

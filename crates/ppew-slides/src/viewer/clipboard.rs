@@ -1,15 +1,21 @@
 //! コピー・切り取り・貼り付け・複製と、選んだ図形の削除（⌘C / ⌘X / ⌘V / ⌘D、Delete）。
-//! 図形はこの資料の中だけで写せる（外のアプリへは中の文字。表は選んだマスをタブ区切り）。外からは文字と画像を貼れる。
+//! 図形とスライドはこの資料の中だけで写せる（外のアプリへは中の文字。表は選んだマスをタブ区切り）。外からは文字と画像を貼れる。
 
 use gpui::{ClipboardEntry, ClipboardItem, Context};
 use ppew_core::clip_table::ClipTable;
 use ppew_core::edit::{CellRange, Op, ShapeAddr};
-use ppew_core::model::{Shape, ShapeKind, TextBody};
+use ppew_core::model::{Shape, ShapeKind, Slide, TextBody};
 use ppew_slides::insert::{self as ins, Insert};
 use ppew_slides::inspector::bounds;
 use ppew_slides::selection_transform::Selection;
+use ppew_slides::slide_ops;
 
 use super::{Phase, Viewer};
+
+pub(super) enum Clip {
+    Shapes(Vec<Shape>),
+    Slides(Vec<Slide>),
+}
 
 impl Viewer {
     /// 扱ったら真。
@@ -42,7 +48,17 @@ impl Viewer {
             return false; // 変換中は IME に任せる
         }
         let editing = doc.text.is_some();
+        // 一覧を選んでいて図形を選んでいなければ、スライドに効く。
+        let on_slides = !editing && self.list_active && doc.selection.is_empty();
         match key {
+            "c" if on_slides && command => self.copy_slides(cx),
+            "x" if on_slides && command => {
+                if self.copy_slides(cx) {
+                    self.delete_slide(cx);
+                    self.list_active = true;
+                }
+                true
+            }
             "c" if command => self.copy(cx),
             "x" if command => {
                 if self.copy(cx) {
@@ -58,15 +74,12 @@ impl Viewer {
                 self.paste(cx);
                 true
             }
-            // 一覧を選んでいて図形を選んでいなければ、スライドに効く。
-            "d" if command && !editing && self.list_active && doc.selection.is_empty() => {
+            "d" if command && on_slides => {
                 self.duplicate_slide(cx);
                 self.list_active = true;
                 true
             }
-            "delete" | "backspace"
-                if !secondary && !editing && self.list_active && doc.selection.is_empty() =>
-            {
+            "delete" | "backspace" if !secondary && on_slides => {
                 self.delete_slide(cx);
                 self.list_active = true;
                 true
@@ -124,8 +137,45 @@ impl Viewer {
         let text = shapes_text(&shapes, range);
         let tag = format!("ppew-slides-shapes:{}:{now}", doc.path.display());
         cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, tag.clone()));
-        doc.clip = Some((tag, shapes));
+        doc.clip = Some((tag, Clip::Shapes(shapes)));
         true
+    }
+
+    /// 一覧で選んでいるスライドをコピーする。
+    fn copy_slides(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = self.now_ms();
+        let Phase::Ready(doc) = &mut self.phase else {
+            return false;
+        };
+        let slides: Vec<Slide> = doc
+            .marked_slides()
+            .into_iter()
+            .filter_map(|i| doc.presentation.slides.get(i).cloned())
+            .collect();
+        if slides.is_empty() {
+            return false;
+        }
+        let shapes: Vec<Shape> = slides
+            .iter()
+            .flat_map(|s| s.shapes.iter().filter(|s| !s.inherited).cloned())
+            .collect();
+        let text = shapes_text(&shapes, None);
+        let tag = format!("ppew-slides-slides:{}:{now}", doc.path.display());
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, tag.clone()));
+        doc.clip = Some((tag, Clip::Slides(slides)));
+        true
+    }
+
+    /// コピーしたスライドを、選んでいるスライドの次に入れる。
+    fn paste_slides(&mut self, slides: &[Slide], cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let after = doc.marked_slides().last().map_or(0, |&i| i + 1);
+        let (ops, picked) = slide_ops::insert_ops(slides, after.min(doc.slides.len()));
+        self.edit(ops, cx);
+        self.mark(picked, cx);
+        self.list_active = true;
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
@@ -137,22 +187,35 @@ impl Viewer {
         };
         let editing = doc.text.is_some();
         // 文字の編集中でも、文字の無い図形（画像など）は図形のまま貼る。
-        if let Some((tag, shapes)) = &doc.clip
+        if let Some((tag, clip)) = &doc.clip
             && item.metadata() == Some(tag)
-            && (!editing || shapes_text(shapes, None).is_empty())
         {
-            let shapes = shapes.clone();
-            if editing {
-                self.exit_text(cx);
+            match clip {
+                Clip::Slides(slides) if !editing => {
+                    let slides = slides.clone();
+                    self.paste_slides(&slides, cx);
+                    return;
+                }
+                Clip::Shapes(shapes) if !editing || shapes_text(shapes, None).is_empty() => {
+                    let shapes = shapes.clone();
+                    if editing {
+                        self.exit_text(cx);
+                    }
+                    self.paste_shapes(&shapes, cx);
+                    return;
+                }
+                _ => {}
             }
-            self.paste_shapes(&shapes, cx);
-            return;
         }
         if !editing && let Some(t) = item.metadata().and_then(|m| ClipTable::decode(m)) {
             self.insert(Insert::CopiedTable(Box::new(t)), cx);
             return;
         }
         if let Some(text) = item.text().filter(|t| !t.is_empty()) {
+            if !editing && let Some(grid) = ins::tsv_grid(&text) {
+                self.insert(Insert::TextTable(grid), cx);
+                return;
+            }
             if !editing {
                 // 文字だけを貼る所が無いので、テキストボックスを足して入れる。
                 self.insert(Insert::Text, cx);

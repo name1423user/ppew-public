@@ -133,6 +133,9 @@ fn family_list(fonts: &mut FontSystem, props: &RunProps) -> FontFamily<'static> 
     ]))
 }
 
+/// 上付き・下付きの文字の大きさ（PowerPoint の見た目に近い値）。
+const SCRIPT_SCALE: f32 = 2.0 / 3.0;
+
 fn run_styles(
     fonts: &mut FontSystem,
     props: &RunProps,
@@ -140,7 +143,15 @@ fn run_styles(
 ) -> Vec<StyleProperty<'static, Ink>> {
     vec![
         StyleProperty::FontFamily(family_list(fonts, props)),
-        StyleProperty::FontSize(props.size as f32 / 100.0 * scale),
+        StyleProperty::FontSize(
+            props.size as f32 / 100.0
+                * scale
+                * if props.baseline == 0 {
+                    1.0
+                } else {
+                    SCRIPT_SCALE
+                },
+        ),
         StyleProperty::FontWeight(if props.bold {
             FontWeight::BOLD
         } else {
@@ -152,7 +163,12 @@ fn run_styles(
             FontStyle::Normal
         }),
         StyleProperty::Underline(props.underline),
-        StyleProperty::Brush(Ink(props.color)),
+        StyleProperty::Strikethrough(props.strike),
+        StyleProperty::Brush(Ink {
+            color: props.color,
+            // 元の大きさに対する割合だけ上げる（下げる）
+            raise: props.baseline as f32 / 100_000.0 * (props.size as f32 / 100.0) * scale,
+        }),
     ]
 }
 
@@ -323,6 +339,10 @@ fn emit(b: &mut Builder, layout: &Layout<Ink>, text: &str, origin: Point) {
             let slice = text.get(start..end).unwrap_or_default().to_string();
 
             let style = gr.style();
+            let origin = Point {
+                x: origin.x,
+                y: origin.y - style.brush.raise,
+            };
             let font = run.font();
             let data = font.data.clone();
             let font_id = b.font(data, font.index);
@@ -337,7 +357,7 @@ fn emit(b: &mut Builder, layout: &Layout<Ink>, text: &str, origin: Point) {
                 skew: synthesis.skew(),
                 font: font_id,
                 size: run.font_size(),
-                color: style.brush.0,
+                color: style.brush.color,
                 origin,
                 text: slice,
                 glyphs: positioned
@@ -352,18 +372,25 @@ fn emit(b: &mut Builder, layout: &Layout<Ink>, text: &str, origin: Point) {
                     })
                     .collect(),
             });
-            if let Some(deco) = &style.underline {
-                let m = run.font_metrics();
-                let offset = deco.offset.unwrap_or(m.underline_offset);
-                let size = deco.size.unwrap_or(m.underline_size).max(0.5);
-                let top = gr.baseline() - offset;
+            let m = run.font_metrics();
+            let under = style
+                .underline
+                .as_ref()
+                .map(|d| (d, m.underline_offset, m.underline_size));
+            let strike = style
+                .strikethrough
+                .as_ref()
+                .map(|d| (d, m.strikethrough_offset, m.strikethrough_size));
+            for (deco, offset, size) in under.into_iter().chain(strike) {
+                let size = deco.size.unwrap_or(size).max(0.5);
+                let top = gr.baseline() - deco.offset.unwrap_or(offset);
                 let mut path = geometry::rect(gr.advance(), size);
                 for el in &mut path.0 {
                     translate(el, origin.x + gr.offset(), origin.y + top);
                 }
                 b.push(DisplayItem::Fill {
                     path,
-                    paint: Paint::Solid(deco.brush.0),
+                    paint: Paint::Solid(deco.brush.color),
                 });
             }
         }

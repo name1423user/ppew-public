@@ -2,9 +2,9 @@
 //! ここは操作を `Viewer::edit` に渡すだけ。見た目は `screen/`。
 
 use gpui::{Context, Rgba};
-use ppew_core::edit::{CellRange, ShapeAddr};
+use ppew_core::edit::{CellRange, Op, ShapeAddr};
 use ppew_core::layout::table_cell_rect;
-use ppew_core::model::{Color, Dash, Direction, Emu, Rect as EmuRect, ShapeKind};
+use ppew_core::model::{Color, Dash, Direction, Emu, Presentation, Rect as EmuRect, ShapeKind};
 use ppew_slides::inspector::{
     self as ins, COLORS, Field, PanelKind, TableAction, TransitionChoice, chart_grid, chart_of,
 };
@@ -79,27 +79,32 @@ pub(super) fn table_range_rect(doc: &Doc) -> Option<EmuRect> {
 }
 
 impl Viewer {
-    /// 今のスライドの背景（右パネル・コマンド検索）。
-    pub(super) fn set_background(&mut self, color: Option<usize>, cx: &mut Context<Self>) {
+    /// 一覧で選んでいるスライド（選んでいなければ今の1枚）のそれぞれに当てる操作をまとめる。
+    fn marked_edit(
+        &mut self,
+        op: impl Fn(&Presentation, usize) -> Option<Op>,
+        cx: &mut Context<Self>,
+    ) {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
-        let c = color.and_then(|i| COLORS.get(i)).map(|(_, c)| *c);
-        let ops = ins::background_op(&doc.presentation, doc.current, c)
+        let ops = doc
+            .marked_slides()
             .into_iter()
+            .filter_map(|i| op(&doc.presentation, i))
             .collect();
         self.edit(ops, cx);
     }
 
-    /// 今のスライドのレイアウトを変える（右パネル・コマンド検索）。
+    /// 背景（右パネル・コマンド検索）。
+    pub(super) fn set_background(&mut self, color: Option<usize>, cx: &mut Context<Self>) {
+        let c = color.and_then(|i| COLORS.get(i)).map(|(_, c)| *c);
+        self.marked_edit(|p, i| ins::background_op(p, i, c), cx);
+    }
+
+    /// レイアウトを変える（右パネル・コマンド検索）。
     pub(super) fn set_layout(&mut self, layout: usize, cx: &mut Context<Self>) {
-        let Phase::Ready(doc) = &self.phase else {
-            return;
-        };
-        let ops = ins::layout_op(&doc.presentation, doc.current, layout)
-            .into_iter()
-            .collect();
-        self.edit(ops, cx);
+        self.marked_edit(|p, i| ins::layout_op(p, i, layout), cx);
     }
 
     /// 資料全体のスライドの大きさを変える（右の欄・コマンド検索）。
@@ -116,15 +121,9 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
-    /// 今のスライドの画面切り替えの種類（右パネル・コマンド検索）。
+    /// 画面切り替えの種類（右パネル・コマンド検索）。
     pub(super) fn set_transition(&mut self, choice: TransitionChoice, cx: &mut Context<Self>) {
-        let Phase::Ready(doc) = &self.phase else {
-            return;
-        };
-        let ops = ins::transition_op(&doc.presentation, doc.current, choice)
-            .into_iter()
-            .collect();
-        self.edit(ops, cx);
+        self.marked_edit(|p, i| ins::transition_op(p, i, choice), cx);
     }
 
     /// 方向（プッシュ・ワイプのときだけ。ほかは理由を出す）。
@@ -137,10 +136,7 @@ impl Viewer {
             self.notify("方向はプッシュかワイプで選べます", false, cx);
             return;
         }
-        let ops = ins::transition_direction_op(&doc.presentation, doc.current, dir)
-            .into_iter()
-            .collect();
-        self.edit(ops, cx);
+        self.marked_edit(|p, i| ins::transition_direction_op(p, i, dir), cx);
     }
 
     /// 凡例・目盛線の切り替え（右パネル）。
@@ -220,23 +216,19 @@ impl Viewer {
     fn geometry_edit(
         &mut self,
         color: Option<usize>,
-        make: fn(
-            &ppew_core::model::Presentation,
-            usize,
-            usize,
-            Option<Color>,
-        ) -> Option<ppew_core::edit::Op>,
+        make: fn(&Presentation, usize, usize, Option<Color>) -> Option<Op>,
         cx: &mut Context<Self>,
     ) {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
         let c = color.and_then(|i| COLORS.get(i)).map(|(_, c)| *c);
-        let Some(index) = single(ins::panel_kind(doc.slide(), &doc.selection)) else {
-            return;
-        };
-        let ops = make(&doc.presentation, doc.current, index, c)
-            .into_iter()
+        // 複数選んでいれば、図形（塗り・線を持てる物）すべてに当てる。
+        let ops = doc
+            .selection
+            .shapes
+            .iter()
+            .filter_map(|&i| make(&doc.presentation, doc.current, i, c))
             .collect();
         self.edit(ops, cx);
     }

@@ -11,9 +11,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use krilla::Document;
+use krilla::action::LinkAction;
+use krilla::annotation::{LinkAnnotation, Target};
 use krilla::color::rgb;
 use krilla::destination::XyzDestination;
-use krilla::geom::{PathBuilder, Point as KPoint, Size as KSize, Transform};
+use krilla::geom::{PathBuilder, Point as KPoint, Rect, Size as KSize, Transform};
 use krilla::image::Image;
 use krilla::num::NormalizedF32;
 use krilla::outline::{Outline, OutlineNode};
@@ -24,7 +26,7 @@ use krilla::text::{Font, GlyphId, Tag};
 
 use crate::display_list::{self as dl, DisplayItem, DisplayList};
 use crate::fsio::Existing;
-use crate::layout::{FontSystem, layout_slide};
+use crate::layout::{FontSystem, TextRect, layout_slide, link_areas};
 use crate::model::{Color, Presentation};
 
 /// 書き出しの失敗。`Display` は画面にそのまま出せる文言。
@@ -77,11 +79,20 @@ pub fn export_presentation(
     path: &Path,
     existing: Existing,
 ) -> Result<(), PdfError> {
-    let lists: Vec<DisplayList> = (0..pres.slides.len())
-        .filter_map(|i| pres.shown_slide(i))
-        .map(|s| layout_slide(&s, pres.slide_size, fonts))
-        .collect();
-    export_pdf(&lists, path, existing)
+    let mut lists = Vec::new();
+    let mut links = Vec::new();
+    for s in (0..pres.slides.len()).filter_map(|i| pres.shown_slide(i)) {
+        lists.push(layout_slide(&s, pres.slide_size, fonts));
+        let areas = link_areas(&s, fonts);
+        links.push(
+            areas
+                .into_iter()
+                .map(|(r, url)| (r, url.to_owned()))
+                .collect(),
+        );
+    }
+    let bytes = render(&lists, &[], &links)?;
+    Ok(crate::fsio::export(path, existing, &bytes)?)
 }
 
 /// 描画命令の一覧（1枚＝1ページ）を `path` に PDF で保存する。
@@ -148,6 +159,31 @@ pub fn render_pdf_with_outline(
     lists: &[DisplayList],
     outline: &[OutlineEntry],
 ) -> Result<Vec<u8>, PdfError> {
+    render(lists, outline, &[])
+}
+
+/// ページごとのリンク（範囲と URL）。
+type PageLinks = Vec<(TextRect, String)>;
+
+/// PDF を開いた側が黙って実行しないように、アプリで開くのと同じ種類（http・https・mailto）だけ付ける。
+fn link_annotation(area: &TextRect, url: &str) -> Option<LinkAnnotation> {
+    let (scheme, _) = url.split_once(':')?;
+    if !["http", "https", "mailto"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s))
+    {
+        return None;
+    }
+    let rect = Rect::from_xywh(area.x, area.y, area.width, area.height)?;
+    let action = LinkAction::new(url.to_owned());
+    Some(LinkAnnotation::new(rect, Target::Action(action.into())))
+}
+
+fn render(
+    lists: &[DisplayList],
+    outline: &[OutlineEntry],
+    links: &[PageLinks],
+) -> Result<Vec<u8>, PdfError> {
     if lists.is_empty() {
         return Err(PdfError::NoPages);
     }
@@ -161,6 +197,11 @@ pub fn render_pdf_with_outline(
         let mut surface = page.surface();
         let drawn = draw_list(&mut surface, list, &fonts, &mut images);
         surface.finish();
+        for (area, url) in links.get(page_no).into_iter().flatten() {
+            if let Some(a) = link_annotation(area, url) {
+                page.add_annotation(a.into());
+            }
+        }
         page.finish();
         drawn.map_err(|()| PdfError::BadFont { page: page_no })?;
     }

@@ -221,3 +221,36 @@ fn outline_is_added_only_when_given_and_out_of_range_is_dropped() {
         render_pdf_with_outline(&lists, &[e(1, 0), e(3, 0), e(2, 1), e(1, 1), e(1, 9)]).unwrap();
     assert!(with.windows(9).any(|w| w == b"/Outlines"));
 }
+
+/// 210: 図形と文字のリンクが PDF に残る。開いてよくない種類は付けない。
+#[test]
+fn pdf_keeps_links() {
+    use ppew_core::model::ShapeKind;
+    let mut pres = load("basic.pptx");
+    let mut runs = 0;
+    for shape in &mut pres.slides[0].shapes {
+        if let ShapeKind::Geometry(g) = &mut shape.kind
+            && let Some(run) = g
+                .text
+                .iter_mut()
+                .flat_map(|t| &mut t.paragraphs)
+                .flat_map(|p| &mut p.runs)
+                .next()
+        {
+            run.props.hyperlink = Some("https://example.com/text".into());
+            runs += 1;
+            break;
+        }
+    }
+    assert_eq!(runs, 1);
+    let first = pres.slides[1].shapes.first_mut().unwrap();
+    first.hyperlink = Some("https://example.com/shape".into());
+    pres.slides[2].shapes.first_mut().unwrap().hyperlink = Some("file:///etc/x".into());
+    let path = out_dir("links").join("out.pdf");
+    let mut fonts = FontSystem::bundled_only();
+    export_presentation(&pres, &mut fonts, &path, ppew_core::fsio::Existing::Own).unwrap();
+    let raw = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+    assert!(raw.contains("example.com/text"));
+    assert!(raw.contains("example.com/shape"));
+    assert!(!raw.contains("file:///etc/x"));
+}

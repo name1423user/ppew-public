@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px,
     relative,
 };
+use ppew_core::model::Rect as EmuRect;
 use ppew_slides::autosave as au;
 use ppew_slides::canvas::paint::{MARGIN, PreparedSlide, paint_layer, paint_slide, slide_rect};
 use ppew_slides::command_palette::{self as cp, Command};
@@ -245,6 +246,23 @@ impl Viewer {
             (slide.list.size.width, slide.list.size.height),
             zoom,
         );
+        // 倍率が変わったら、選んでいる物（無ければ見ている所）が中央に来るようにスクロールする（33）。
+        let old = self.shown_zoom.replace(zoom);
+        if old != zoom {
+            let anchor = doc.slide().and_then(|s| {
+                let size = doc.size();
+                selection_center(&doc.selection.rects(s), (size.0 as f32, size.1 as f32))
+            });
+            let at = self.center_scroll.offset();
+            let (x, y) = zoom_offset(
+                viewport.get(),
+                (slide.list.size.width, slide.list.size.height),
+                (old, zoom),
+                (at.x.into(), at.y.into()),
+                anchor,
+            );
+            self.center_scroll.set_offset(gpui::point(px(x), px(y)));
+        }
         let view = div()
             .debug_selector(|| "slide-view".into())
             .relative()
@@ -297,6 +315,7 @@ impl Viewer {
             .flex()
             .when(zoom <= 1.0, |d| d.justify_center().items_center())
             .overflow_scroll()
+            .track_scroll(&self.center_scroll)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::center_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::open_canvas_menu))
             .on_drop(cx.listener(Self::drop_files))
@@ -338,6 +357,48 @@ fn zoomed_view(pane: (f32, f32), slide: (f32, f32), zoom: f32) -> (f32, f32) {
     (
         pane.0.max(slide.0 * fit * zoom + m),
         pane.1.max(slide.1 * fit * zoom + m),
+    )
+}
+
+/// 選んだ図形を囲む枠の中心（スライドの幅・高さを1とした位置）。
+fn selection_center(rects: &[EmuRect], size: (f32, f32)) -> Option<(f32, f32)> {
+    let x0 = rects.iter().map(|r| r.x.0).min()?;
+    let y0 = rects.iter().map(|r| r.y.0).min()?;
+    let x1 = rects.iter().map(|r| r.x.0 + r.width.0).max()?;
+    let y1 = rects.iter().map(|r| r.y.0 + r.height.0).max()?;
+    Some((
+        (x0 + x1) as f32 / 2. / size.0,
+        (y0 + y1) as f32 / 2. / size.1,
+    ))
+}
+
+/// 倍率を `zoom.0` から `zoom.1` にした後のスクロール位置（0 以下）。`anchor`（紙の上の位置。無ければ
+/// 今欄の中央にある所）が欄の中央に来るようにし、端では紙の外を見せない。
+fn zoom_offset(
+    pane: (f32, f32),
+    slide: (f32, f32),
+    zoom: (f32, f32),
+    offset: (f32, f32),
+    anchor: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let m = 2. * MARGIN;
+    let fit = ((pane.0 - m) / slide.0).min((pane.1 - m) / slide.1);
+    if !fit.is_finite() || fit <= 0.0 {
+        return offset;
+    }
+    let (old, new) = (
+        zoomed_view(pane, slide, zoom.0),
+        zoomed_view(pane, slide, zoom.1),
+    );
+    let axis = |pane: f32, len: f32, old: f32, new: f32, offset: f32, anchor: Option<f32>| {
+        let paper = len * fit * zoom.0;
+        let at = anchor.unwrap_or((pane / 2. - offset - (old - paper) / 2.) / paper);
+        let paper = len * fit * zoom.1;
+        (pane / 2. - (new - paper) / 2. - at * paper).clamp(pane - new, 0.)
+    };
+    (
+        axis(pane.0, slide.0, old.0, new.0, offset.0, anchor.map(|a| a.0)),
+        axis(pane.1, slide.1, old.1, new.1, offset.1, anchor.map(|a| a.1)),
     )
 }
 
@@ -459,5 +520,26 @@ impl Render for Viewer {
             .children(self.close_dialog(cx))
             .children(self.reload_dialog(cx));
         div().size_full().child(root)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zooming_keeps_the_anchor_in_the_middle() {
+        let m = 2. * MARGIN;
+        // 紙が欄の内側にちょうど収まる大きさ（倍率 1 で fit = 1）。
+        let (pane, slide) = ((800. + m, 400. + m), (800., 400.));
+        // 右下の隅を選んで 4 倍: 端で止まる。
+        let got = zoom_offset(pane, slide, (1., 4.), (0., 0.), Some((1., 1.)));
+        assert_eq!(got, (-2400., -1200.));
+        // 中央を選べば中央。
+        let got = zoom_offset(pane, slide, (1., 4.), (0., 0.), Some((0.5, 0.5)));
+        assert_eq!(got, (-1200., -600.));
+        // 選んでいなければ、今中央にある所を保つ（戻せば元の位置）。
+        let back = zoom_offset(pane, slide, (4., 2.), got, None);
+        assert_eq!(back, (-400., -200.));
     }
 }

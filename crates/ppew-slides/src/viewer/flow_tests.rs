@@ -1017,6 +1017,166 @@ fn shapes_and_text_can_be_copied_pasted_and_deleted() {
     assert_eq!(app.doc(|d| d.selection.shapes.len()), own);
 }
 
+/// 一覧の ⌘C・⌘X はスライドを写し、前にコピーした図形が代わりに貼られない（208）。
+#[test]
+fn slides_can_be_copied_cut_and_pasted() {
+    let mut app = App::new("slide-clipboard");
+    let slides = |app: &App| app.doc(|d| d.presentation.slides.len());
+    let shapes = |app: &App, i: usize| app.doc(|d| d.presentation.slides[i].shapes.len());
+    let (before, first) = (slides(&app), shapes(&app, 0));
+    let cmd = |k: &str| {
+        if cfg!(target_os = "macos") {
+            format!("cmd-{k}")
+        } else {
+            format!("ctrl-{k}")
+        }
+    };
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    app.typ("abc");
+    app.keys(&format!("escape {} escape", cmd("c")));
+    // 一覧の開け閉めは設定に残り、ほかのテストが閉じていることがある。
+    app.update(|v, _, cx| {
+        v.panels.list = true;
+        cx.notify();
+    });
+    app.press("slide-row-0");
+    app.keys(&format!("{} {}", cmd("c"), cmd("v")));
+    assert_eq!(slides(&app), before + 1);
+    assert_eq!(shapes(&app, 0), first + 1, "図形は貼られない");
+    assert_eq!(shapes(&app, 1), first + 1);
+    app.keys(&cmd("x"));
+    assert_eq!(slides(&app), before);
+    app.keys(&cmd("v"));
+    assert_eq!(slides(&app), before + 1);
+    app.update(|v, _, _| v.save_blocking().unwrap());
+    let pkg = ppew_core::package::open_package(&app.path, &Default::default()).unwrap();
+    let saved = ppew_ooxml::load_presentation(&pkg).unwrap();
+    assert_eq!(saved.slides.len(), before + 1);
+    // 切り取った後は次のスライドを見ているので、その後ろに入る
+    assert_eq!(saved.slides[2].shapes.len(), first + 1);
+}
+
+/// よそで写したタブ区切りの文字は表になる（42）。
+#[test]
+fn pasted_tab_separated_text_becomes_a_table() {
+    let mut app = App::new("paste-tsv");
+    app.update(|_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\tb\r\nc\t\r\n".into()))
+    });
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    });
+    let cells = app.doc(|d| {
+        let ShapeKind::Table(t) = &d.slide().unwrap().shapes.last().unwrap().kind else {
+            panic!("表ではない");
+        };
+        t.rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .map(|c| {
+                let runs = c.text.paragraphs.iter().flat_map(|p| &p.runs);
+                runs.map(|r| r.text.clone()).collect::<String>()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cells, ["a", "b", "c", ""]);
+}
+
+/// 表のマスを複数選んでも文字の書式が効く（60）。
+#[test]
+fn text_format_applies_to_the_selected_cells() {
+    let mut app = App::new("cells-bold");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    app.typ("a");
+    app.keys("tab");
+    app.typ("b");
+    app.keys("escape");
+    app.update(|v, _, _| {
+        let Phase::Ready(doc) = &mut v.phase else {
+            panic!("開いていない");
+        };
+        let i = doc.selection.shapes[0];
+        let range = ppew_core::edit::CellRange {
+            first: (0, 0),
+            last: (0, 1),
+        };
+        doc.cells = Some((i, range));
+    });
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-b"
+    } else {
+        "ctrl-b"
+    });
+    let bold = app.doc(|d| {
+        let ShapeKind::Table(t) = &d.slide().unwrap().shapes.last().unwrap().kind else {
+            panic!("表ではない");
+        };
+        t.rows[0]
+            .cells
+            .iter()
+            .map(|c| c.text.paragraphs[0].runs[0].props.bold)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(bold, [true, true]);
+}
+
+/// 図形を複数選んでも塗りをまとめて変えられる（61）。
+#[test]
+fn fill_applies_to_every_selected_shape() {
+    let mut app = App::new("multi-fill");
+    app.update(|v, _, cx| {
+        for _ in 0..2 {
+            v.insert(
+                ppew_slides::insert::Insert::Shape(ppew_slides::insert::ShapePreset::Ellipse),
+                cx,
+            );
+            v.exit_text(cx);
+        }
+        let Phase::Ready(doc) = &mut v.phase else {
+            panic!("開いていない");
+        };
+        let n = doc.slide().unwrap().shapes.len();
+        doc.selection.shapes = vec![n - 2, n - 1];
+        v.set_fill(Some(3), cx);
+    });
+    let fills = app.doc(|d| {
+        let shapes = &d.slide().unwrap().shapes;
+        shapes[shapes.len() - 2..]
+            .iter()
+            .map(|s| match &s.kind {
+                ShapeKind::Geometry(g) => ppew_slides::inspector::solid(g.fill.as_ref()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let red = Some(ppew_slides::inspector::COLORS[3].1);
+    assert_eq!(fills, [red, red]);
+}
+
+/// 一覧で複数選ぶと、背景と画面切り替えは全部に付く（206）。
+#[test]
+fn background_and_transition_apply_to_the_marked_slides() {
+    let mut app = App::new("marked-bg");
+    app.update(|v, _, cx| {
+        v.add_slide(None, cx);
+        let Phase::Ready(doc) = &mut v.phase else {
+            panic!("開いていない");
+        };
+        doc.marked = vec![0, 1];
+        v.set_background(Some(3), cx);
+        v.set_transition(ppew_slides::inspector::TransitionChoice::Fade, cx);
+    });
+    let got = app.doc(|d| {
+        d.presentation.slides[..2]
+            .iter()
+            .map(|s| (s.background.is_some(), s.transition.is_some()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(got, [(true, true), (true, true)]);
+}
+
 /// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。
 #[test]
 fn tab_moves_between_table_cells() {
@@ -1566,6 +1726,20 @@ fn right_click_on_a_shape_and_on_blank_paper() {
     app.right_click_at(blank);
     app.press("スライドを追加");
     assert_eq!(app.parts().len(), slides + 1);
+}
+
+/// 右クリックのメニューは Esc で閉じ、その後のキーが効く（209）。
+#[test]
+fn escape_closes_the_context_menu() {
+    let mut app = App::new("context-esc");
+    let count = app.shapes();
+    let p = app.inside(1, 0.5, 0.5);
+    app.right_click_at(p);
+    assert_eq!(app.menu(), Some(Menu::Context));
+    app.keys("escape");
+    assert_eq!(app.menu(), None);
+    app.keys("delete");
+    assert_eq!(app.shapes(), count - 1);
 }
 
 #[test]

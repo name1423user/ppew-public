@@ -239,6 +239,8 @@ impl Viewer {
             can_paste: cx.read_from_clipboard().is_some(),
         };
         self.toggle_menu(Menu::Context, window, cx);
+        // 押し下げの既定の動きが焦点を資料に戻すと、メニューが Esc もほかのキーも受けられない（209）。
+        window.prevent_default();
         cx.notify();
     }
 

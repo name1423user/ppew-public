@@ -101,7 +101,16 @@ pub fn delete_ops(at: &[usize]) -> Vec<Op> {
 pub fn duplicate_ops(slides: &[Slide], at: &[usize]) -> (Vec<Op>, Vec<usize>) {
     let after = at.last().map_or(0, |&i| i + 1);
     let copies = at.iter().filter_map(|&i| slides.get(i));
+    insert_ops(copies, after)
+}
+
+/// `copies` の写しを `after` の位置から順に入れる。返す番号は写しの位置。
+pub fn insert_ops<'a>(
+    copies: impl IntoIterator<Item = &'a Slide>,
+    after: usize,
+) -> (Vec<Op>, Vec<usize>) {
     copies
+        .into_iter()
         .enumerate()
         .map(|(n, s)| {
             let index = after + n;
