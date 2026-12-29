@@ -63,6 +63,7 @@ pub(crate) fn cell_range(r: &Rect) -> CellRange {
     )
 }
 
+const CHART_NO_COPY: &str = "グラフはコピーできません";
 const COPY_TOO_WIDE: &str = "範囲が広すぎてコピーできません。範囲を小さく選んでください";
 const CUT_FILTERED: &str = "絞り込みで隠れた行を含む範囲は切り取れません";
 pub(crate) const INTO_FILTERED: &str =
@@ -200,7 +201,12 @@ impl Book {
     /// 選んだ範囲をコピー（`cut` なら切り取り）して点線を付け、クリップボードに書く文字を返す。
     /// 編集できない本・編集中は何もしない。
     pub fn copy(&mut self, cut: bool) -> Option<String> {
-        if self.edit.is_some() || self.field.is_some() || (cut && !self.cells_in_reach()) {
+        if self.edit.is_some() || self.field.is_some() {
+            return None;
+        }
+        // グラフを選んでいる間は、見えていない有効セル（空なら貼った先が消える）を写さない。
+        if !self.cells_in_reach() {
+            self.notice = Some(CHART_NO_COPY.to_string());
             return None;
         }
         let rect = self.sel.rect(self.state.sel);

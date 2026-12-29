@@ -122,6 +122,38 @@ fn select_all_on_a_huge_used_range_stays_quick() {
     );
 }
 
+/// グラフを選んだ ⌘C は有効セルを写さず知らせる（169: 数字のマスへ貼っても消えない）。
+#[gpui::test]
+fn copying_a_selected_chart_keeps_the_clipboard() {
+    let mut w = open_saved();
+    with_book(&mut w, |b| {
+        fill(
+            b,
+            vec![
+                (1, 1, "a".into()),
+                (2, 1, "c".into()),
+                (1, 2, "b".into()),
+                (2, 2, "2".into()),
+                (4, 4, "9".into()),
+            ],
+        );
+        b.sel.start_drag((0, 0));
+        b.state.sel = (1, 1);
+        assert!(b.add_chart(crate::chart_edit::NewKind::Bar));
+        b.sel.collapse();
+        b.state.sel = (9, 9);
+    });
+    w.keys("secondary-c");
+    assert!(book(&w, |b| b
+        .notice
+        .as_deref()
+        .is_some_and(|n| n.contains("グラフ"))));
+    w.keys("escape");
+    with_book(&mut w, |b| b.state.sel = (3, 3));
+    w.keys("secondary-v");
+    assert_eq!(input(&w, 4, 4), "9");
+}
+
 /// 道具バーの大きさと数式バーの番地は打てる欄で、打った字はセルに入らない。
 #[test]
 fn size_and_address_boxes_take_typing() {
