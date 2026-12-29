@@ -136,6 +136,15 @@ impl BodyLayout {
             .find_map(|(p, _)| p.source)
     }
 
+    /// 「本文のブロックを図を除いて数えた番号」→ `blocks` の番号。画像の段落は図のブロックが後ろに入る。
+    pub fn block_index(&self, n: usize) -> Option<usize> {
+        let figure = |k: usize| {
+            self.glyphs.get(k).is_some_and(Option::is_none)
+                && self.tables.get(k).is_none_or(Option::is_none)
+        };
+        (0..self.blocks.len()).filter(|&k| !figure(k)).nth(n)
+    }
+
     /// このページの用紙・余白・段組み。
     pub fn page_geo(&self, laid: &LaidPage) -> &PageGeometry {
         self.sections.get(laid.section).map_or(&self.geo, |s| {
