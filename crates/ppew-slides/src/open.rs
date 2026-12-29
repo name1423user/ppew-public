@@ -69,6 +69,10 @@ pub fn warnings_message(warnings: &[LoadWarning]) -> Option<String> {
             "同じスライドを指す項目があるため、2つ目以降は読みませんでした（保存しても元の項目は残ります）"
                 .to_string()
         }
+        (LoadWarningKind::VerticalText, Some(i)) => format!(
+            "スライド {} の縦書きの文字は横書きで表示しています（保存しても縦書きのままです）",
+            i + 1
+        ),
         _ => "資料の一部が壊れているため読めませんでした".to_string(),
     };
     Some(match warnings.len() - 1 {

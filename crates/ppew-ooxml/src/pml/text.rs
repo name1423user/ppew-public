@@ -50,6 +50,17 @@ pub(super) fn font_ref_props(font_ref: &Element) -> Element {
     }
 }
 
+thread_local! {
+    /// 縦書きの指定がある文字を読んだ（横書きで出るので知らせる。読み込みがスライドごとに見る）。
+    pub(super) static VERTICAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn note_vertical(vert: Option<&str>) {
+    if vert.is_some_and(|v| v != "horz") {
+        VERTICAL.set(true);
+    }
+}
+
 /// `body_prs` は `a:bodyPr` を近い順に（図形自身 → レイアウト → マスター）。
 pub(super) fn text_body(
     tx: &Element,
@@ -59,6 +70,7 @@ pub(super) fn text_body(
     fonts: &mut Vec<String>,
 ) -> TextBody {
     let attr = |n: &str| body_prs.iter().find_map(|b| b.attr(n));
+    note_vertical(attr("vert"));
     let inset = |n: &str, d: i64| Emu(attr(n).and_then(|v| v.parse().ok()).unwrap_or(d));
     let anchor = match attr("anchor") {
         Some("ctr") => VerticalAnchor::Middle,

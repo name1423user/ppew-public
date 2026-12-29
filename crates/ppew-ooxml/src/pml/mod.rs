@@ -632,6 +632,7 @@ impl<'a> Loader<'a> {
             .by_type(REL_SLIDE_LAYOUT)
             .ok_or(LoadError::Missing("slideLayout"))?;
         let layout = self.layout(layout)?;
+        text::VERTICAL.set(false);
         let layout_index = match layout_parts.iter().position(|p| *p == layout.part) {
             Some(i) => i,
             None => {
@@ -670,6 +671,9 @@ impl<'a> Loader<'a> {
         }
         if !exhausted {
             shapes.extend(self.tree(&ctx, &root, false));
+        }
+        if text::VERTICAL.get() {
+            self.warn(LoadWarningKind::VerticalText);
         }
         self.admit(&mut shapes);
         let own_bg = root.path(&["p:cSld", "p:bg"]).and_then(|bg| {
@@ -1641,6 +1645,7 @@ impl<'a> Loader<'a> {
                             mar("marR", 91_440),
                             mar("marB", 45_720),
                         ];
+                        text::note_vertical(tc_pr.and_then(|p| p.attr("vert")));
                         text.anchor = match tc_pr.and_then(|p| p.attr("anchor")) {
                             Some("ctr") => VerticalAnchor::Middle,
                             Some("b") => VerticalAnchor::Bottom,
@@ -2266,6 +2271,20 @@ mod budget_tests {
         let none = load(0);
         assert_eq!(total(&none), 0);
         assert_eq!(none.slides.len(), 2);
+    }
+
+    /// 211: 縦書きの指定がある資料は、横書きで出ることを知らせる。
+    #[test]
+    fn vertical_text_is_warned() {
+        let vertical = |s: &str| s.replacen("<a:bodyPr", r#"<a:bodyPr vert="eaVert""#, 1);
+        let p = load_presentation(&fidelity(&[("ppt/slides/slide1.xml", &vertical)])).unwrap(); // allow-compliance
+        assert_eq!(
+            p.warnings,
+            [LoadWarning {
+                kind: LoadWarningKind::VerticalText,
+                slide: Some(0),
+            }]
+        );
     }
 
     /// H-3（5s28）: sldIdLst の同じ部品の重複は2回目以降を飛ばして警告する。

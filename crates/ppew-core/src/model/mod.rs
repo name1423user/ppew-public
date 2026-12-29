@@ -199,6 +199,8 @@ pub enum LoadWarningKind {
     TooManyShapes,
     /// `p:sldIdLst` に同じスライドの部品を指す項目が2つ以上ある（2つ目以降は読まない。保存しても元の項目は残る）。
     DuplicateSlide,
+    /// 縦書きの指定がある文字を横書きで表示する（保存しても指定は残る）。
+    VerticalText,
 }
 
 /// スライドのレイアウト（`slideLayoutN.xml`）。「レイアウトから追加」で使う。
