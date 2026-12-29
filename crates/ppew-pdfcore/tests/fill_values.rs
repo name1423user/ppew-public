@@ -776,3 +776,45 @@ fn font_size_is_written_to_da_and_read_back() {
     let bad = save_form_values_sized(&src, &[("f", "A")], &[("f", f32::NAN)], FONT, None, &limits);
     assert!(matches!(bad, Err(SaveError::Invalid)));
 }
+
+#[test]
+fn choice_with_glyphs_the_font_lacks_saves_the_value_and_substitutes_the_look() {
+    // 異体字（葛 + U+E0100）と絵文字。欄のもう1つの記入も一緒に保存できる。
+    let ivs = "\u{845B}\u{E0100}";
+    let hex = |s: &str| {
+        let u: String = s.encode_utf16().map(|c| format!("{c:04X}")).collect();
+        format!("<FEFF{u}>")
+    };
+    for flags in [0, 1 << 17] {
+        let choice = widget(&format!(
+            "/FT /Ch /Ff {flags} /Opt [{} {}] /Rect [20 30 120 90]",
+            hex(ivs),
+            hex("\u{1F600}")
+        ));
+        let text = widget("/FT /Tx /Rect [20 130 120 150]").replace("/T (f)", "/T (g)");
+        let src = pdf("", "4 0 R 5 0 R", &[choice, text]);
+        for (val, look) in [(ivs, "\u{845B}"), ("\u{1F600}", "\u{3013}")] {
+            let out = save_form_values(&src, &[("f", val), ("g", "x")], FONT, &Limits::default())
+                .unwrap();
+            let d = open_lopdf(&out, "", &Limits::default()).unwrap();
+            let utf16: Vec<u8> = std::iter::once(0xFEFF)
+                .chain(val.encode_utf16())
+                .flat_map(u16::to_be_bytes)
+                .collect();
+            assert_eq!(v_bytes(&d), utf16);
+            // 一覧は全部の項目を描く。
+            let chars = if flags == 0 {
+                "\u{845B}\u{3013}x"
+            } else {
+                look
+            };
+            let chars = if flags == 0 {
+                chars.to_string()
+            } else {
+                format!("{chars}x")
+            };
+            let f = font(&chars);
+            assert!(ap(&d).contains(&f.show(look).unwrap()), "{val:?}");
+        }
+    }
+}

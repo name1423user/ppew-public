@@ -10,6 +10,7 @@ use ppew_ui::line_input::LineInput;
 
 use crate::reader_mode::Mode;
 
+pub const NOTE_SUBSTITUTED: &str = "値は保存します。同梱のフォントに無い字は、異体字はもとの字形、絵文字などは「〓」の見た目になります";
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
 pub const BANNER_XFA: &str = "この形式のフォームにはまだ記入できません";
 
@@ -159,16 +160,10 @@ fn check_glyphs(text: &str) -> Result<(), Reject> {
 
 /// 選択欄の値。選択肢の値（export）にあるものだけ通す。空は選びなおし（なし）。
 pub fn check_choice(f: &FieldInfo, pick: &str) -> Result<(), Reject> {
-    let chosen = f.options.iter().find(|o| o.export == pick);
-    if !pick.is_empty() && chosen.is_none() {
+    if !pick.is_empty() && !f.options.iter().any(|o| o.export == pick) {
         return Err(Reject::NotInOptions);
     }
-    // 保存で描くのは、コンボは選んだ表示名、一覧は全部の表示名。
-    if f.combo {
-        chosen.map_or(Ok(()), |o| check_glyphs(&o.label))
-    } else {
-        f.options.iter().try_for_each(|o| check_glyphs(&o.label))
-    }
+    Ok(())
 }
 
 impl FormState {
@@ -464,6 +459,18 @@ impl FormState {
         let v = all[next].to_string();
         self.put(idx, v);
         true
+    }
+
+    /// 選択欄の見た目で置き換わる字があるときの知らせ。保存で描くのは、コンボは選んだ表示名、一覧は全部の表示名。
+    pub fn choice_note(&self, idx: usize) -> Option<&'static str> {
+        let f = self.info.fields.get(idx)?;
+        let value = self.value(idx);
+        (f.kind == FieldKind::Choice
+            && f.options
+                .iter()
+                .filter(|o| !f.combo || o.export == value)
+                .any(|o| check_glyphs(&o.label).is_err()))
+        .then_some(NOTE_SUBSTITUTED)
     }
 
     /// 保存に渡す (名前, 値)。変えたものだけ。

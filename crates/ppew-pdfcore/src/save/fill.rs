@@ -636,7 +636,7 @@ fn fill_sized(
                         .map_or(x.to_string(), |(_, l)| l.clone())
                 };
                 let listbox = t.ff & (1 << 17) == 0;
-                let lines: Vec<(String, bool)> = if listbox {
+                let mut lines: Vec<(String, bool)> = if listbox {
                     t.opts
                         .iter()
                         .map(|(e, l)| (l.clone(), picked.contains(&e.as_str())))
@@ -644,7 +644,9 @@ fn fill_sized(
                 } else {
                     picked.iter().map(|p| (label(p), false)).collect()
                 };
-                for (s, _) in &lines {
+                // 選択肢の字がフォントに無くても値は保存する（見た目だけ置き換える）。
+                for (s, _) in &mut lines {
+                    *s = font_embed::drawable(font, s);
                     chars.push_str(s);
                 }
                 let v = match picked[..] {
