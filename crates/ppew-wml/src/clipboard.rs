@@ -17,7 +17,10 @@ pub struct Clip {
 
 impl Clip {
     pub fn plain_text(&self) -> String {
-        let line = |p: &Paragraph| p.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+        let line = |p: &Paragraph| {
+            let shown = p.runs.iter().filter(|r| !r.hidden);
+            shown.map(|r| r.text.as_str()).collect::<String>()
+        };
         self.paras.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 }

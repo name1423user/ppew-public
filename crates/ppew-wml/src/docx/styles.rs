@@ -57,6 +57,9 @@ pub(super) fn parse_styles_xml(
                 italic: rpr
                     .and_then(|r| r.child("i"))
                     .map(|_| rpr.is_some_and(|r| r.flag("i"))),
+                vanish: rpr
+                    .and_then(|r| r.child("vanish"))
+                    .map(|_| rpr.is_some_and(|r| r.flag("vanish"))),
                 size: rpr.and_then(|r| u32_attr(r.child("sz")?, "val")),
                 face: rpr
                     .and_then(|r| r.child("rFonts"))

@@ -45,7 +45,12 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
                 if let Some(level) = level {
                     out.push(Heading {
                         level,
-                        text: p.runs.iter().map(|r| r.text.as_str()).collect(),
+                        text: p
+                            .runs
+                            .iter()
+                            .filter(|r| !r.hidden)
+                            .map(|r| r.text.as_str())
+                            .collect(),
                         block,
                         body,
                     });

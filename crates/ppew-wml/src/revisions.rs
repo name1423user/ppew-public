@@ -33,7 +33,12 @@ pub struct Segment {
 
 /// 表示に出る文字を1つずつ。`(文字, 種類, 元の文字の番号)`。削除された文字は元の番号を持たない。
 pub fn view_chars(p: &Paragraph, view: RevisionView) -> Vec<(char, SegKind, Option<usize>)> {
-    let chars: Vec<char> = p.runs.iter().flat_map(|r| r.text.chars()).collect();
+    // 隠し文字は見せないが、本文の中の文字番号には数える。
+    let chars: Vec<(char, bool)> = p
+        .runs
+        .iter()
+        .flat_map(|r| r.text.chars().map(|c| (c, r.hidden)))
+        .collect();
     let mut out = vec![];
     let deletes_at = |i: usize| {
         p.revisions
@@ -51,7 +56,12 @@ pub fn view_chars(p: &Paragraph, view: RevisionView) -> Vec<(char, SegKind, Opti
                 m.text.chars().for_each(|c| out.push((c, kind, None)));
             }
         }
-        let Some(&c) = chars.get(i) else { break };
+        let Some(&(c, hidden)) = chars.get(i) else {
+            break;
+        };
+        if hidden {
+            continue;
+        }
         let inserted = p
             .revisions
             .iter()

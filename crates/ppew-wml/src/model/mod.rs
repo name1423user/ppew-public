@@ -450,6 +450,8 @@ pub struct Run {
     pub underline: bool,
     /// 取り消し線（`w:strike`・`w:dstrike`）。
     pub strike: bool,
+    /// 隠し文字（`w:vanish`）。画面と PDF には出さず、保存では残す。
+    pub hidden: bool,
     pub vert_align: Option<VertAlign>,
     /// ランに直接指定したフォント名（`w:rFonts`）。`None` はスタイルのまま。
     pub font: Option<String>,
@@ -589,6 +591,8 @@ pub struct Style {
     pub is_default: bool,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    /// 隠し文字（`w:vanish`）。
+    pub vanish: Option<bool>,
     /// 文字の大きさ（half-point）。
     pub size: Option<u32>,
     /// `w:rFonts`（表示だけに使う）。
@@ -652,6 +656,7 @@ impl Document {
             };
             out.bold = out.bold.or(base.bold);
             out.italic = out.italic.or(base.italic);
+            out.vanish = out.vanish.or(base.vanish);
             out.size = out.size.or(base.size);
             out.face = out.face.or(&base.face);
             out.color = out.color.or_else(|| base.color.clone());

@@ -383,7 +383,8 @@ pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
         // 文字の無いラン（挿入画像・脚注の参照）には打たない（分けると中身が複製される）
         if l > 0 && offset <= acc + l {
             // フィールドの表示値には打たない（前か後ろに入れる）
-            if r.new_field.is_some() {
+            // 隠し文字に打つと見えなくなるので、同じく外に入れる
+            if r.new_field.is_some() || r.hidden {
                 if offset == acc {
                     runs.insert(i, plain_run(text));
                     return;
@@ -414,8 +415,8 @@ pub(crate) fn insert_beside_marks(p: &mut Paragraph, at: usize, text: &str) {
     let like = p.runs[..i]
         .iter()
         .rev()
-        .find(|r| !r.text.is_empty())
-        .or_else(|| p.runs[i..].iter().find(|r| !r.text.is_empty()));
+        .find(|r| !r.text.is_empty() && !r.hidden)
+        .or_else(|| p.runs[i..].iter().find(|r| !r.text.is_empty() && !r.hidden));
     let run = like.map_or_else(
         || plain_run(text),
         |r| Run {

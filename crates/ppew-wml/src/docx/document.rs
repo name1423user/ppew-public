@@ -754,6 +754,8 @@ fn run_props(rpr: &Node, run: &mut Run) {
         .and_then(|u| u.attr("val"))
         .is_some_and(|v| v != "none");
     run.strike = rpr.flag("strike") || rpr.flag("dstrike");
+    // shortcut: 文字スタイル（`rStyle`）の `vanish` は読まない（ランに style id を持たせる必要がある）。
+    run.hidden = rpr.flag("vanish");
     run.vert_align = rpr.child("vertAlign").and_then(|v| match v.attr("val")? {
         "superscript" => Some(VertAlign::Superscript),
         "subscript" => Some(VertAlign::Subscript),

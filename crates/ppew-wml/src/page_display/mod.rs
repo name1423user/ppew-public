@@ -485,7 +485,8 @@ fn layout_pass(
                 let st = doc.resolve_style(p.style_id.as_deref());
                 let mut fmt = para_fmt(doc, p, st.as_ref());
                 let size = para_size(doc, st.as_ref());
-                let (mut runs, m) = shown_runs(p, view);
+                let (runs, m) = shown_runs(p, view);
+                let mut runs = without_hidden(st.as_ref(), runs);
                 // `substitute` と `view_chars` は写しを作るので、要る段落だけで呼ぶ。
                 let has_field = runs
                     .iter()
@@ -880,7 +881,9 @@ impl NoteCx {
         let mut offset = 0;
         for r in &p.runs {
             offset += r.text.chars().count();
-            let Some(nr) = r.note_ref else { continue };
+            let Some(nr) = r.note_ref.filter(|_| !r.hidden) else {
+                continue;
+            };
             let Some(&n) = self.numbers.get(&(nr.id, nr.endnote)) else {
                 continue;
             };
@@ -1017,7 +1020,12 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
         .filter(|(_, r)| r.image.is_some_and(|i| p.images.contains(&i)) && r.text.is_empty())
         .map(|(i, _)| Some(i))
         .chain(std::iter::repeat(None));
-    let loaded = doc.pictures_of(p).zip(runs).map(|(img, run)| Figure {
+    let shown = |img: &crate::model::Image| {
+        let at = img.source.index;
+        !p.runs.iter().any(|r| r.hidden && r.source.index == at)
+    };
+    let loaded = doc.pictures_of(p).zip(runs).filter(move |(i, _)| shown(i));
+    let loaded = loaded.map(|(img, run)| Figure {
         run,
         wrap: img.wrap.clone(),
         size: img.size.unwrap_or_default(),
@@ -1028,6 +1036,7 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
         .runs
         .iter()
         .enumerate()
+        .filter(|(_, r)| !r.hidden)
         .filter_map(|(i, r)| Some((i, r.picture, r.new_image.as_ref()?)))
         .map(|(i, edit, img)| Figure {
             run: Some(i),
@@ -1039,9 +1048,32 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
     loaded.chain(new)
 }
 
+/// 隠し文字（ランか段落スタイルの `vanish`）の中身を抜いた写し。無ければ写さない。
+fn without_hidden<'a>(st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a, [Run]> {
+    let all = st.and_then(|s| s.vanish) == Some(true);
+    let hides = |r: &Run| {
+        (all || r.hidden)
+            && !(r.text.is_empty()
+                && r.note_ref.is_none()
+                && r.new_image.is_none()
+                && r.field.is_none()
+                && r.new_field.is_none())
+    };
+    if !runs.iter().any(hides) {
+        return runs;
+    }
+    let mut runs = runs.into_owned();
+    for r in runs.iter_mut().filter(|r| hides(r)) {
+        r.text.clear();
+        (r.note_ref, r.new_image, r.field, r.new_field) = (None, None, None, None);
+    }
+    Cow::Owned(runs)
+}
+
 /// ランに使うフォントと太字・斜体を決めた写し: ランの指定 → 段落スタイル → 文書の既定。変わらなければ写さない。
 /// shortcut: ランの太字・斜体は「無し」と「指定なし」を区別できないので、スタイルの太字はランで打ち消せない。
 fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a, [Run]> {
+    let runs = without_hidden(st, runs);
     let base = st.map_or_else(
         || doc.default_face.clone(),
         |s| s.face.or(&doc.default_face),
