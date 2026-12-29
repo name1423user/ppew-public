@@ -226,7 +226,7 @@ fn sc(mac: &'static str, other: &'static str) -> &'static str {
     if MAC { mac } else { other }
 }
 
-fn color_name(c: u32) -> &'static str {
+pub(crate) fn color_name(c: u32) -> &'static str {
     SWATCHES
         .iter()
         .position(|&s| s == c)

@@ -82,7 +82,7 @@ impl WriterApp {
 
     /// 題名の帯の文書名。押すと新規・開く・最近使ったファイル・別名で保存。
     pub(super) fn file_menu(&self, name: String, cx: &mut Context<Self>) -> gpui::Div {
-        let trigger = button::button("tb-file")
+        let trigger = button::button("tb-file", format!("{name}（新規・開く・別名で保存）"))
             .flex()
             .items_center()
             .gap(px(5.))
@@ -109,7 +109,7 @@ impl WriterApp {
             for (i, p) in self.recent.iter().enumerate() {
                 let path = p.clone();
                 // 長い名前は「…」で切る（`menu_row` は切らない）。
-                let row = button::button(("fr", i))
+                let row = button::button(("fr", i), file_name(p))
                     .flex_none()
                     .h(px(30.))
                     .px(px(9.))
@@ -148,13 +148,18 @@ impl WriterApp {
         let ctx = self.ctx();
         let typed = open.input.text();
         let (before, after) = halves(&open.input, APP.tint);
-        let mut input = div()
-            .flex()
-            .items_center()
-            .whitespace_nowrap()
-            .child(before)
-            .child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT))
-            .child(after);
+        let mut input = ppew_ui::a11y::named(
+            div().id("palette-input"),
+            gpui::Role::TextInput,
+            "機能を検索",
+        )
+        .aria_value(typed.to_string())
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .child(before)
+        .child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT))
+        .child(after);
         if typed.is_empty() {
             input = input.child(text(
                 "機能を検索（例: 太字、行間、3ページ、朱）",

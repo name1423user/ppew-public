@@ -206,15 +206,18 @@ impl Render for Presenter {
                         cx.listener(|v, _, _, cx| v.show.update(cx, |s, cx| s.key("escape", cx))),
                     ),
             );
-        let main = div()
-            .id("presenter-current")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .relative()
-            .bg(black())
-            .on_click(cx.listener(|v, _, _, cx| v.show.update(cx, |s, cx| s.advance(cx))))
-            .child(stage);
+        let main = ppew_ui::a11y::named(
+            div().id("presenter-current"),
+            gpui::Role::Button,
+            "次へ進む",
+        )
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .relative()
+        .bg(black())
+        .on_click(cx.listener(|v, _, _, cx| v.show.update(cx, |s, cx| s.advance(cx))))
+        .child(stage);
         let side = div()
             .w(relative(SIDE))
             .flex_none()

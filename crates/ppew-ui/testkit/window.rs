@@ -15,11 +15,24 @@
 
 use gpui::{
     Bounds, Context, Entity, EntityInputHandler, Keystroke, Modifiers, MouseButton, Pixels, Point,
-    Render, TestAppContext, VisualTestContext, Window, point, px, size,
+    Render, Role, SharedString, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 
 /// 描き終わるまでの描画の上限（これを超えて描き続けるのは不具合）。
 const MAX_FRAMES: usize = 500;
+
+pub struct Spoken(pub Vec<(Role, SharedString)>);
+
+impl Spoken {
+    #[track_caller]
+    pub fn has(&self, role: Role, name: &str) {
+        assert!(
+            self.0.iter().any(|(r, n)| *r == role && n.as_ref() == name),
+            "{role:?} {name} が無い: {:?}",
+            self.0
+        );
+    }
+}
 
 pub struct Win<V> {
     pub view: Entity<V>,
@@ -47,6 +60,17 @@ impl<V: Render + 'static> Win<V> {
             }
         }
         panic!("描画が終わらない");
+    }
+
+    /// 描き直して、付いた役割と名前を集める。固定版の GPUI のテストの窓は読み上げの木を作らないので、
+    /// `ppew_ui::a11y::named` の記録を読む。空の名前があれば失敗。
+    #[track_caller]
+    pub fn spoken(&mut self) -> Spoken {
+        let seen = ppew_ui::a11y::capture(|| {
+            self.update(|_, w, _| w.refresh());
+        });
+        assert!(seen.iter().all(|(_, n)| !n.trim().is_empty()), "{seen:?}");
+        Spoken(seen)
     }
 
     pub fn read<R>(&self, f: impl FnOnce(&V) -> R) -> R {

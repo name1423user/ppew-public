@@ -1727,3 +1727,16 @@ fn window_escape_confirms_an_annotation_text() {
     assert!(!win.shown("annot-text-field"));
     assert_eq!(anns(&win), [(FreeText, "ab".to_string())]);
 }
+
+/// 主な画面のボタンと欄に、役割と名前がある（188）。
+#[test]
+fn window_buttons_and_fields_are_named_for_screen_readers() {
+    use gpui::Role;
+    let (mut win, _dir) = opened("spoken");
+    let s = win.spoken();
+    s.has(Role::Button, "選ぶ");
+    s.has(Role::Button, "機能を検索");
+    s.has(Role::TextInput, "ページ番号");
+    win.keys("secondary-f");
+    win.spoken().has(Role::TextInput, "検索語");
+}

@@ -50,7 +50,7 @@ impl Viewer {
                 Status::NoOverwrite => (icon::LOCK, false),
             };
             // 保存の表示は押すと保存する。
-            let state = button("tb-save")
+            let state = button("tb-save", "いま保存する")
                 .rounded(px(5.))
                 .px(px(5.))
                 .hover(|s| s.bg(theme::HOVER))
@@ -134,7 +134,7 @@ impl Viewer {
     /// 文書名。押すと新規・開く・最近使ったファイル・別名で保存。
     fn file_menu(&self, name: String, cx: &mut Context<Self>) -> gpui::Div {
         // 長い長いファイル名は幅で切る。
-        let trigger = button("tb-file")
+        let trigger = button("tb-file", format!("{name}（新規・開く・別名で保存）"))
             .flex()
             .items_center()
             .gap(px(5.))
@@ -169,7 +169,7 @@ impl Viewer {
             let mut recent = menu_scroll("file-recent", 300.);
             for (i, p) in self.recent.iter().enumerate() {
                 let path = p.clone();
-                let row = button(("fr", i))
+                let row = button(("fr", i), file_name(p))
                     .flex_none()
                     .h(px(30.))
                     .px(px(9.))
@@ -236,7 +236,8 @@ impl Viewer {
         }
         let on = self.notes.shown(self.mode);
         bar = bar.child(
-            button("status-notes")
+            button("status-notes", "ノート")
+                .aria_toggled(on.into())
                 .flex()
                 .items_center()
                 .h(px(22.))
@@ -270,7 +271,7 @@ impl Viewer {
                     ),
                 )
                 .child(
-                    button("zoom-fit")
+                    button("zoom-fit", format!("画面に合わせる（{pct}%）"))
                         .rounded(px(5.))
                         .hover(|s| s.bg(theme::HOVER))
                         .w(px(46.))

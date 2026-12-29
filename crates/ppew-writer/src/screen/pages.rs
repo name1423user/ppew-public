@@ -167,7 +167,7 @@ impl WriterApp {
             let (block, body) = (h.block, h.body);
             let on = current == Some(i);
             col = col.child(
-                button::button(("heading", i))
+                button::button(("heading", i), h.text.clone())
                     .flex()
                     .flex_none()
                     .items_center()

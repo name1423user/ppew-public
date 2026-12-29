@@ -42,7 +42,7 @@ use ppew_slides::ui::missing_fonts::MissingFonts;
 use ppew_slides::ui::recent;
 
 use crate::theme;
-use ppew_ui::button::button;
+use ppew_ui::button::{button, button_as};
 
 #[path = "screen/mod.rs"]
 mod screen;

@@ -53,7 +53,8 @@ pub fn timeline<V: 'static>(
         let on = selected == Some(i);
         row = row
             .child(
-                button(("version", i))
+                button(("version", i), label.clone())
+                    .aria_toggled(on.into())
                     .flex()
                     .flex_col()
                     .flex_none()

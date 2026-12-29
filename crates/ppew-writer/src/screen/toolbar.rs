@@ -38,7 +38,7 @@ fn hex(color: &str) -> Rgba {
 
 /// 道具バーの選ぶ欄。
 fn field(id: &'static str, value: String, w: f32, tip: &'static str) -> gpui::Stateful<gpui::Div> {
-    side::drop(id, value, APP)
+    side::drop(id, tip, value, APP)
         .flex_none()
         .w(px(w))
         .h(px(30.))
@@ -355,7 +355,8 @@ impl WriterApp {
                 self.font_menu(cx),
             ))
             .child(shell::stepper_with(
-                button("tb-size")
+                ppew_ui::button::button_as("tb-size", gpui::Role::TextInput, "文字の大きさ")
+                    .aria_value(size.clone())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -520,7 +521,7 @@ impl WriterApp {
             ];
             for (i, (glyph, name, d)) in arrows.into_iter().enumerate() {
                 bar = bar.child(
-                    button(("cell", i))
+                    button(("cell", i), name)
                         .flex()
                         .items_center()
                         .justify_center()

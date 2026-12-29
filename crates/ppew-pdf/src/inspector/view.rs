@@ -181,7 +181,8 @@ impl PdfApp {
         } else {
             &a.contents
         };
-        let field = button::button("ann-memo")
+        let field = button::button_as("ann-memo", gpui::Role::TextInput, "メモ")
+            .aria_value(a.contents.clone())
             .w_full()
             .min_h(px(64.))
             .px(px(8.))
@@ -221,34 +222,38 @@ impl PdfApp {
         for i in ids.into_iter().take(LIST_MAX) {
             let a = &self.annot.model.annotations[i].value;
             let on = self.annot.selected == Some(i);
-            let row: Stateful<Div> = button::button(("ann-row", i))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(7.))
-                .py(px(6.))
-                .rounded(px(5.))
-                .when(on, |d| d.bg(theme::HOVER))
-                .hover(|d| d.bg(theme::HOVER))
-                .child(icon::icon(
-                    tool_icon(annotate_ui::kind_tool(a)),
-                    16.,
-                    annotate_ui::to_rgba(a.color),
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .child(SharedString::from(annotate_ui::title_of(a))),
-                )
-                .child(text(
-                    format!("{}ページ", a.page + 1),
-                    11.,
-                    theme::TEXT_MUTED,
-                ))
-                .on_click(cx.listener(move |app, _, _, cx| app.annot_go(i, cx)));
+            let row: Stateful<Div> = button::button(
+                ("ann-row", i),
+                format!("{}（{}ページ）", annotate_ui::title_of(a), a.page + 1),
+            )
+            .aria_selected(on)
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(7.))
+            .py(px(6.))
+            .rounded(px(5.))
+            .when(on, |d| d.bg(theme::HOVER))
+            .hover(|d| d.bg(theme::HOVER))
+            .child(icon::icon(
+                tool_icon(annotate_ui::kind_tool(a)),
+                16.,
+                annotate_ui::to_rgba(a.color),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .child(SharedString::from(annotate_ui::title_of(a))),
+            )
+            .child(text(
+                format!("{}ページ", a.page + 1),
+                11.,
+                theme::TEXT_MUTED,
+            ))
+            .on_click(cx.listener(move |app, _, _, cx| app.annot_go(i, cx)));
             list = list.child(row);
         }
         list.children((total > 0).then(|| {
@@ -389,8 +394,15 @@ impl PdfApp {
             ));
         }
         let number = |id: &'static str, prop: Prop, value: String, unit, cx: &mut Context<Self>| {
+            let name = if prop == Prop::Width {
+                "線の太さ"
+            } else {
+                "不透明度"
+            };
+            let shown = value.clone();
             let value = self.prop_input(prop, &value, cx);
-            side::number(id, "", value, unit, APP)
+            side::number(id, name, "", value, unit, APP)
+                .aria_value(shown)
                 .on_click(cx.listener(move |app, _, w, cx| app.prop_start(prop, w, cx)))
         };
         let width_num = number("ann-w-num", Prop::Width, format!("{w:.1}"), "pt", cx);

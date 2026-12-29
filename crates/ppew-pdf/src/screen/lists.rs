@@ -75,7 +75,8 @@ impl PdfApp {
         indent: f32,
         selected: bool,
     ) -> Stateful<Div> {
-        button::button(id)
+        button::button(id, label.clone())
+            .aria_selected(selected)
             .pl(px(indent + 6.0))
             .pr(px(6.0))
             .h(px(26.0))
@@ -187,31 +188,46 @@ impl PdfApp {
         } else {
             ("page-field", self.page_focus.clone())
         };
-        let frame = input_frame(self.field == field)
-            .id(id)
-            .debug_selector(move || id.into())
-            .track_focus(&handle)
-            .tab_index(0)
-            .focus_visible(|s| s.border_color(APP.accent))
-            .min_w_0()
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, _, window, cx| {
-                    app.form_commit();
-                    app.field = field;
-                    if field == Field::Page {
-                        app.page_input = LineInput::default();
-                    }
-                    let h = if search {
-                        &app.search_focus
-                    } else {
-                        &app.page_focus
-                    };
-                    window.focus(h, cx);
-                    cx.notify();
-                }),
-            );
+        let name = if search {
+            "検索語"
+        } else {
+            "ページ番号"
+        };
+        // 閉じた検索の欄は打った語、閉じたページの欄は今のページ。
+        let value = if self.field == field || search {
+            input.text().to_string()
+        } else {
+            idle.to_string()
+        };
+        let frame = ppew_ui::a11y::named(
+            input_frame(self.field == field).id(id),
+            gpui::Role::TextInput,
+            name,
+        )
+        .aria_value(value)
+        .debug_selector(move || id.into())
+        .track_focus(&handle)
+        .tab_index(0)
+        .focus_visible(|s| s.border_color(APP.accent))
+        .min_w_0()
+        .overflow_hidden()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |app, _, window, cx| {
+                app.form_commit();
+                app.field = field;
+                if field == Field::Page {
+                    app.page_input = LineInput::default();
+                }
+                let h = if search {
+                    &app.search_focus
+                } else {
+                    &app.page_focus
+                };
+                window.focus(h, cx);
+                cx.notify();
+            }),
+        );
         if self.field != field {
             let empty = search && input.text().is_empty();
             let shown = match field {

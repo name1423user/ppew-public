@@ -1704,12 +1704,16 @@ impl SheetsApp {
         let ctx = command_palette::Ctx::of(b);
         let empty = open.input.text().is_empty();
         let input = input_children(
-            div()
-                .id("palette-input")
-                .flex()
-                .items_center()
-                .w_full()
-                .h_full(),
+            ppew_ui::a11y::named(
+                div().id("palette-input"),
+                gpui::Role::TextInput,
+                "機能を検索",
+            )
+            .aria_value(open.input.text().to_string())
+            .flex()
+            .items_center()
+            .w_full()
+            .h_full(),
             &open.input,
             self.field_bounds.clone(),
         )
@@ -2012,7 +2016,8 @@ fn list_menu(
             })
             .children(shown.map(|(i, t)| {
                 // キーボードは ↑↓・Enter で選ぶ（Tab で止めると Enter が選んだ行と食い違う）。
-                button(("list-item", i))
+                ppew_ui::button::button_as(("list-item", i), gpui::Role::ListBoxOption, t.clone())
+                    .aria_selected(i == m.sel)
                     .tab_stop(false)
                     .h(px(validation::LIST_ROW_H * z))
                     .px_2()
@@ -2069,7 +2074,9 @@ fn op_button(
     cx: &mut Context<SheetsApp>,
 ) -> gpui::Stateful<gpui::Div> {
     let el = panel::button(id, label).when(pressed, |d| {
-        d.bg(theme::SELECT_FILL).border_color(theme::SELECT_BORDER)
+        d.aria_toggled(true.into())
+            .bg(theme::SELECT_FILL)
+            .border_color(theme::SELECT_BORDER)
     });
     if enabled {
         el.on_click(cx.listener(move |v, _, _, cx| v.book_op(&op, cx)))
@@ -2104,7 +2111,8 @@ fn check_button(
     op: impl Fn(&mut Book) + 'static,
     cx: &mut Context<SheetsApp>,
 ) -> gpui::Stateful<gpui::Div> {
-    button(id)
+    ppew_ui::button::button_as(id, gpui::Role::CheckBox, label.clone())
+        .aria_toggled(on.into())
         .hover(|s| s.bg(theme::HOVER))
         .px_1()
         .rounded_sm()
@@ -2124,7 +2132,7 @@ fn pivot_chip(
     drop: Option<pivot_ui::DropAt>,
     cx: &mut Context<SheetsApp>,
 ) -> gpui::Stateful<gpui::Div> {
-    let mut el = button(id)
+    let mut el = button(id, label.clone())
         .px_2()
         .py_0p5()
         .rounded_sm()
@@ -2166,7 +2174,8 @@ fn pivot_pick(
     op: impl Fn(&mut Book) + 'static,
     cx: &mut Context<SheetsApp>,
 ) -> gpui::Stateful<gpui::Div> {
-    let el = button(id)
+    let el = ppew_ui::button::button_as(id, gpui::Role::RadioButton, label.clone())
+        .aria_toggled(on.into())
         .px_1()
         .rounded_sm()
         .text_xs()
@@ -2198,7 +2207,9 @@ impl Render for pivot_ui::DraggedField {
 /// 色の見本のボタン（押された状態は太い枠）。
 // mutants: untested — GPUI の要素を作るだけ
 fn swatch(id: impl Into<gpui::ElementId>, color: u32, pressed: bool) -> gpui::Stateful<gpui::Div> {
-    button(id)
+    let name = command_palette::color_name(color);
+    button(id, name)
+        .aria_toggled(pressed.into())
         .size(px(18.))
         .rounded_sm()
         .bg(theme::rgb(color))
@@ -2512,20 +2523,25 @@ impl SheetsApp {
             let on = i == p.choice;
             list = list.child(
                 // 一覧は ↑↓ で選ぶので、1つずつは Tab で止まらない。
-                button(("csv-encoding", i))
-                    .tab_stop(false)
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .when(on, |s| s.bg(theme::SELECT_FILL))
-                    .when(!on, |s| s.hover(|s| s.bg(theme::HOVER)))
-                    .child(format!("{} {}", if on { "●" } else { "○" }, enc.label()))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if let Phase::Encoding(p) = &mut v.phase {
-                            p.choice = i;
-                            cx.notify();
-                        }
-                    })),
+                ppew_ui::button::button_as(
+                    ("csv-encoding", i),
+                    gpui::Role::ListBoxOption,
+                    enc.label(),
+                )
+                .aria_selected(on)
+                .tab_stop(false)
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(on, |s| s.bg(theme::SELECT_FILL))
+                .when(!on, |s| s.hover(|s| s.bg(theme::HOVER)))
+                .child(format!("{} {}", if on { "●" } else { "○" }, enc.label()))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Phase::Encoding(p) = &mut v.phase {
+                        p.choice = i;
+                        cx.notify();
+                    }
+                })),
             );
         }
         let delimiters = csv_open::DELIMITERS.map(|(d, id, label)| {

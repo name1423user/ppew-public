@@ -366,7 +366,7 @@ impl PdfApp {
         let mut list = side::section("読み取った文字").child(note(format!("{}行", found.len())));
         for (i, (_, l)) in found.iter().take(LIST_MAX).enumerate() {
             list = list.child(
-                button::button(("ocr-line", i))
+                button::button(("ocr-line", i), l.text.clone())
                     .flex_none()
                     .px(px(8.0))
                     .rounded(px(5.0))

@@ -88,18 +88,23 @@ impl PdfApp {
         };
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let busy = dialog.phase() == Phase::Checking;
-        let field = input_frame(true)
-            .child(caret(&dialog.input().masked(password_dialog::MASK_MAX)))
-            .child(
-                canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
-            );
+        // 値は渡さない（パスワード）。
+        let field = ppew_ui::a11y::named(
+            input_frame(true).id("password-field"),
+            gpui::Role::PasswordInput,
+            "パスワード",
+        )
+        .child(caret(&dialog.input().masked(password_dialog::MASK_MAX)))
+        .child(
+            canvas(
+                move |b, _, _| cell.set(Some(b)),
+                move |bounds, (), window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
         let card = card("パスワードが必要です")
             .child(dialog.prompt())
             .child(note("パスワード"))

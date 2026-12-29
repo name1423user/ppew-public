@@ -345,35 +345,44 @@ impl PdfApp {
         cx.notify();
     }
 
-    fn merge_input(&self, placeholder: &'static str, cx: &mut Context<Self>) -> gpui::Div {
+    fn merge_input(
+        &self,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let (entity, handle, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let input = self
             .merge
             .as_ref()
             .map_or_else(Default::default, |d| d.input.clone());
         let empty = input.text().is_empty();
-        div()
-            .relative()
-            .h(px(24.0))
-            .px_1()
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(APP.accent)
-            .child(caret(&input))
-            .when(empty, |d| {
-                d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
-            })
-            .child(
-                canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&handle, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
+        ppew_ui::a11y::named(
+            div().id(gpui::ElementId::Name(placeholder.into())),
+            gpui::Role::TextInput,
+            placeholder,
+        )
+        .aria_value(input.text().to_string())
+        .relative()
+        .h(px(24.0))
+        .px_1()
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(APP.accent)
+        .child(caret(&input))
+        .when(empty, |d| {
+            d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
+        })
+        .child(
+            canvas(
+                move |b, _, _| cell.set(Some(b)),
+                move |bounds, (), window, cx| {
+                    window.handle_input(&handle, ElementInputHandler::new(bounds, entity), cx)
+                },
             )
+            .absolute()
+            .size_full(),
+        )
     }
 
     pub(crate) fn merge_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {

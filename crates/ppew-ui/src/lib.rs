@@ -7,6 +7,7 @@
 //! 画面のあるアプリだけが使うのでここに置く（SH-M5-3）。
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+pub mod a11y;
 pub mod about;
 pub mod app_menu;
 mod backup_store;

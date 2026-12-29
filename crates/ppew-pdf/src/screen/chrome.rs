@@ -111,7 +111,7 @@ impl PdfApp {
             } else {
                 (icon::CHECK, "保存済み", false)
             };
-            let state = button("tb-save")
+            let state = button("tb-save", "いま保存する")
                 .rounded(px(5.))
                 .px(px(5.))
                 .hover(|s| s.bg(theme::HOVER))
@@ -211,7 +211,8 @@ impl PdfApp {
         {
             let on = current == Some(mode);
             modes = modes.child(
-                button(("mode", i))
+                button(("mode", i), mode.label())
+                    .aria_toggled(on.into())
                     .px(px(7.))
                     .rounded(px(5.))
                     .hover(|s| s.bg(theme::HOVER))
@@ -245,7 +246,7 @@ impl PdfApp {
 
     /// 文書名。押すと開く・最近使ったファイル・別名で保存。
     fn file_menu(&self, name: String, cx: &mut Context<Self>) -> Div {
-        let trigger = button("tb-file")
+        let trigger = button("tb-file", format!("{name}（開く・別名で保存）"))
             .flex()
             .items_center()
             .gap(px(5.))
@@ -615,7 +616,7 @@ impl PdfApp {
             _ => "",
         };
         let link = |id: &'static str, label: &'static str| {
-            button(id)
+            button(id, label)
                 .px(px(7.))
                 .rounded(px(5.))
                 .hover(|s| s.bg(theme::HOVER))
@@ -628,7 +629,7 @@ impl PdfApp {
                 theme::OK
             };
             bar = bar.child(
-                button("signed-badge")
+                button("signed-badge", "署名あり")
                     .debug_selector(|| "signed-badge".into())
                     .flex()
                     .flex_none()
@@ -692,21 +693,24 @@ impl PdfApp {
                         ),
                     )
                     .child(
-                        button("zoom-reset")
-                            .rounded(px(5.))
-                            .hover(|s| s.bg(theme::HOVER))
-                            .w(px(46.))
-                            .flex()
-                            .justify_center()
-                            .tooltip(shell::tip("100% にする"))
-                            .child(text(
-                                format!("{:.0}%", v.zoom * 100.0),
-                                12.,
-                                theme::TEXT_MUTED,
-                            ))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.with_viewer(cx, |v, _| v.set_zoom(1.0));
-                            })),
+                        button(
+                            "zoom-reset",
+                            format!("100% にする（{:.0}%）", v.zoom * 100.0),
+                        )
+                        .rounded(px(5.))
+                        .hover(|s| s.bg(theme::HOVER))
+                        .w(px(46.))
+                        .flex()
+                        .justify_center()
+                        .tooltip(shell::tip("100% にする"))
+                        .child(text(
+                            format!("{:.0}%", v.zoom * 100.0),
+                            12.,
+                            theme::TEXT_MUTED,
+                        ))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.with_viewer(cx, |v, _| v.set_zoom(1.0));
+                        })),
                     )
                     .child(
                         shell::zoom_button("zoom-in", icon::PLUS, "拡大", APP).on_click(

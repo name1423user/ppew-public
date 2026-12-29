@@ -353,29 +353,34 @@ impl PdfApp {
         .detach();
     }
 
-    fn sig_name_box(&self, name: &LineInput, cx: &mut Context<Self>) -> gpui::Div {
+    fn sig_name_box(&self, name: &LineInput, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let (entity, handle, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let empty = name.text().is_empty();
-        screen::input_frame(true)
-            .w(px(PAD_W))
-            .child(caret(name))
-            .when(empty, |d| {
-                d.child(
-                    div()
-                        .text_color(theme::TEXT_MUTED)
-                        .child("署名の名前（例: 自分用）"),
-                )
-            })
-            .child(
-                canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&handle, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
+        ppew_ui::a11y::named(
+            screen::input_frame(true).id("sig-name"),
+            gpui::Role::TextInput,
+            "署名の名前",
+        )
+        .aria_value(name.text().to_string())
+        .w(px(PAD_W))
+        .child(caret(name))
+        .when(empty, |d| {
+            d.child(
+                div()
+                    .text_color(theme::TEXT_MUTED)
+                    .child("署名の名前（例: 自分用）"),
             )
+        })
+        .child(
+            canvas(
+                move |b, _, _| cell.set(Some(b)),
+                move |bounds, (), window, cx| {
+                    window.handle_input(&handle, ElementInputHandler::new(bounds, entity), cx)
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
     }
 
     /// 手書きの欄。`pad` は書いた線の置き場（登録の画面か署名の設定）。
@@ -393,8 +398,7 @@ impl PdfApp {
                 (f32::from(p.y) - f32::from(b.origin.y)).clamp(0.0, PAD_H),
             ])
         };
-        div()
-            .id("sig-pad")
+        ppew_ui::a11y::named(div().id("sig-pad"), gpui::Role::Canvas, "手書きの署名欄")
             .relative()
             .w(px(PAD_W))
             .h(px(PAD_H))
@@ -520,27 +524,31 @@ impl PdfApp {
             };
             let on = i == self.sigui.selected;
             list = list.child(
-                button::button(("sig-row", i))
-                    .flex()
-                    .items_start()
-                    .gap(px(8.0))
-                    .p(px(8.0))
-                    .rounded(px(6.0))
-                    .text_size(px(12.0))
-                    .when(on, |d| d.bg(APP.tint))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .child(icon::icon(glyph, 16.0, color))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(SharedString::from(e.signer.clone()))
-                            .child(div().text_color(color).child(status_text(e.status))),
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.sigui.selected = i;
-                        cx.notify();
-                    })),
+                button::button(
+                    ("sig-row", i),
+                    format!("{} {}", e.signer, status_text(e.status)),
+                )
+                .aria_selected(on)
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .when(on, |d| d.bg(APP.tint))
+                .hover(|s| s.bg(theme::HOVER))
+                .child(icon::icon(glyph, 16.0, color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(SharedString::from(e.signer.clone()))
+                        .child(div().text_color(color).child(status_text(e.status))),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.sigui.selected = i;
+                    cx.notify();
+                })),
             );
         }
         list = rows(list, report.notes.clone());

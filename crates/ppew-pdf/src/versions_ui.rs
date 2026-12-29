@@ -657,15 +657,16 @@ impl PdfApp {
                 Some(_) => "",
             };
             let on = i == v.page;
+            let name = format!("{}ページ {mark}", i + 1);
             col = col.child(
-                button(("vpage", i))
+                button(("vpage", i), name.clone())
                     .flex_none()
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .when(on, |d| d.bg(APP.tint))
                     .text_color(theme::muted_on(on))
-                    .child(format!("{}ページ {mark}", i + 1))
+                    .child(name)
                     .on_click(cx.listener(move |app, _, _, cx| app.pick_version_page(i, cx))),
             );
         }

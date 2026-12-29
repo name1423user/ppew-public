@@ -241,7 +241,7 @@ impl WriterApp {
                 Status::NoOverwrite => (icon::LOCK, false),
             };
             // 保存の表示は押すと保存する（新しい文書は保存先を選ぶ）。
-            let state = ppew_ui::button::button("tb-save")
+            let state = ppew_ui::button::button("tb-save", "いま保存する")
                 .rounded(px(5.))
                 .px(px(5.))
                 .hover(|s| s.bg(theme::HOVER))
@@ -358,7 +358,7 @@ impl WriterApp {
                             .on_click(cx.listener(|v, _, _, cx| v.zoom_step(false, cx))),
                     )
                     .child(
-                        ppew_ui::button::button("zoom-fit")
+                        ppew_ui::button::button("zoom-fit", format!("幅に合わせる（{pct}%）"))
                             .rounded(px(5.))
                             .hover(|s| s.bg(theme::HOVER))
                             .w(px(46.))

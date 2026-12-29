@@ -1953,3 +1953,23 @@ fn one_line_inputs_accept_paste() {
     w.keys("secondary-v");
     assert_eq!(text(&w).as_deref(), Some("太字"));
 }
+
+/// 主な画面のボタンと欄に、役割と名前がある（188）。
+#[gpui::test]
+fn buttons_and_fields_are_named_for_screen_readers() {
+    use gpui::Role;
+    let mut w = open();
+    let s = w.spoken();
+    s.has(Role::Button, "太字");
+    let undo = if cfg!(target_os = "macos") {
+        "元に戻す（⌘Z）"
+    } else {
+        "元に戻す（Ctrl+Z）"
+    };
+    s.has(Role::Button, undo);
+    s.has(Role::Button, "機能を検索");
+    s.has(Role::Tab, "Sheet1");
+    s.has(Role::TextInput, "数式バー");
+    s.has(Role::TextInput, "名前ボックス");
+    s.has(Role::TextInput, "文字の大きさ");
+}

@@ -133,15 +133,18 @@ impl PdfApp {
             }
             let [x0, y0, x1, y1] = r.rect.map(|v| v as f32 * scale);
             out.push(
-                ppew_ui::button::button(("textref", i))
-                    .absolute()
-                    .left(px(x0))
-                    .top(px(y0))
-                    .w(px(x1 - x0))
-                    .h(px(y1 - y0))
-                    .border_b_1()
-                    .border_color(APP.accent)
-                    .on_click(cx.listener(move |app, _, _, cx| app.ref_open(i, cx))),
+                ppew_ui::button::button(
+                    ("textref", i),
+                    format!("{}ページの参照先を見る", r.target_page + 1),
+                )
+                .absolute()
+                .left(px(x0))
+                .top(px(y0))
+                .w(px(x1 - x0))
+                .h(px(y1 - y0))
+                .border_b_1()
+                .border_color(APP.accent)
+                .on_click(cx.listener(move |app, _, _, cx| app.ref_open(i, cx))),
             );
         }
         out

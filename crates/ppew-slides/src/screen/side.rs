@@ -118,6 +118,10 @@ impl Viewer {
         } else {
             String::new()
         };
+        let shown = match &self.line {
+            Some(line) if active => line.input.text().to_string(),
+            _ => value.clone(),
+        };
         let content = if active {
             // 長い文は左へ逃がし、末尾のキャレットを見せる。
             div()
@@ -129,21 +133,34 @@ impl Viewer {
         } else {
             div().min_w_0().truncate().child(value)
         };
-        side::number(gpui::SharedString::from(id), label, content, unit, APP)
-            .when(active, |b| b.border_color(APP.accent))
-            .on_click(cx.listener(move |v, _, _, cx| {
-                if !v.field_active(field, shape) {
-                    v.open_line(
-                        LineTarget::Field {
-                            field,
-                            slide,
-                            shape,
-                        },
-                        &initial,
-                        cx,
-                    )
-                }
-            }))
+        let name = match field {
+            Field::AltText => "代替テキスト",
+            Field::Chart { .. } => "グラフの値",
+            _ => label,
+        };
+        side::number(
+            gpui::SharedString::from(id),
+            name,
+            label,
+            content,
+            unit,
+            APP,
+        )
+        .aria_value(shown)
+        .when(active, |b| b.border_color(APP.accent))
+        .on_click(cx.listener(move |v, _, _, cx| {
+            if !v.field_active(field, shape) {
+                v.open_line(
+                    LineTarget::Field {
+                        field,
+                        slide,
+                        shape,
+                    },
+                    &initial,
+                    cx,
+                )
+            }
+        }))
     }
 
     fn format_sections(&self, doc: &Doc, cx: &mut Context<Self>) -> Vec<gpui::Div> {
@@ -403,7 +420,7 @@ impl Viewer {
             });
             side::section("レイアウト").child(
                 div().flex().child(menu_anchor(
-                    side::drop("layout", name, APP)
+                    side::drop("layout", "レイアウト", name, APP)
                         .w(px(240.))
                         .on_click(cx.listener(|v, _, w, cx| v.toggle_menu(Menu::Layout, w, cx))),
                     list,
@@ -446,7 +463,7 @@ impl Viewer {
             m
         });
         div().flex().child(menu_anchor(
-            side::drop("slide-size", name, APP)
+            side::drop("slide-size", "スライドの大きさ", name.to_string(), APP)
                 .w(px(240.))
                 .on_click(cx.listener(|v, _, w, cx| v.toggle_menu(Menu::SlideSize, w, cx))),
             list,
@@ -526,7 +543,7 @@ impl Viewer {
             let i = r.index;
             let open = self.anim_open == Some(i);
             let mut item = div().flex().flex_col().gap(px(4.)).child(
-                button::button(("anim-row", i))
+                button::button(("anim-row", i), format!("{}. {}", i + 1, r.shape))
                     .flex()
                     .flex_col()
                     .px(px(8.))

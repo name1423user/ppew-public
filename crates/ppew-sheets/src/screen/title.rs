@@ -56,7 +56,7 @@ impl SheetsApp {
                 Status::NoOverwrite => icon::LOCK,
             };
             // 保存の表示は押すと保存する。
-            let state = button("tb-save")
+            let state = button("tb-save", "いま保存する")
                 .rounded(px(5.))
                 .px(px(5.))
                 .hover(|s| s.bg(theme::HOVER))
@@ -133,7 +133,7 @@ impl SheetsApp {
 
     /// 文書名。押すと新規・開く・最近使ったファイル・別名で保存。
     fn file_menu(&self, name: String, cx: &mut Context<Self>) -> gpui::Div {
-        let trigger = button("tb-file")
+        let trigger = button("tb-file", format!("{name}（新規・開く・別名で保存）"))
             .flex()
             .items_center()
             .gap(px(5.))

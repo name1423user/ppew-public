@@ -9,7 +9,6 @@ use gpui::{
     canvas, div, prelude::*, px, relative,
 };
 use ppew_sml::{Edit, Trial, TrialCell, WhatIf};
-use ppew_ui::button::button;
 use ppew_ui::{notice, panel};
 
 use crate::format_panel::{Field, Inspect};
@@ -597,7 +596,11 @@ fn slider(i: usize, k: &Knob, cx: &mut Context<SheetsApp>) -> gpui::Stateful<gpu
     let (set, down) = (at.clone(), at);
     let frac = k.frac(k.value);
     let frac_of = |b: Bounds<Pixels>, x: Pixels| (x - b.left()) / b.size.width;
-    button(("whatif-slider", i))
+    ppew_ui::button::button_as(("whatif-slider", i), gpui::Role::Slider, k.name.clone())
+        .aria_numeric_value(k.value)
+        .aria_min_numeric_value(k.min)
+        .aria_max_numeric_value(k.max)
+        .aria_value(k.shown.clone())
         .relative()
         .flex_1()
         .h(px(24.))

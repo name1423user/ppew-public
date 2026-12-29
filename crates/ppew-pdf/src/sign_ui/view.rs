@@ -380,8 +380,18 @@ impl PdfApp {
             // 伏せ字の写しだけを持つ（パスワードは写さない）。
             Focus::Password => f.cert.input().masked(MASK_MAX),
         });
-        screen::input_frame(active)
-            .id(id)
+        // パスワードは読み上げにも値を渡さない。
+        let role = match focus {
+            Focus::Password => gpui::Role::PasswordInput,
+            _ => gpui::Role::TextInput,
+        };
+        let value = match (&focus, &input) {
+            (Focus::Password, _) => None,
+            (_, Some(input)) => Some(input.text().to_string()),
+            _ => Some(text.clone()),
+        };
+        ppew_ui::a11y::named(screen::input_frame(active).id(id), role, placeholder)
+            .when_some(value, |d, v| d.aria_value(v))
             .w_full()
             .when(empty && !active, |d| {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))

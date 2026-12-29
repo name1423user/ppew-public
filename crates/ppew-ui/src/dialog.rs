@@ -7,10 +7,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Deferred, Div, FocusHandle, FontWeight, MouseButton, SharedString, Stateful, Window,
-    deferred, div, prelude::*, px, rgba,
+    App, Deferred, Div, ElementId, FocusHandle, FontWeight, MouseButton, Role, SharedString,
+    Stateful, Window, deferred, div, prelude::*, px, rgba,
 };
 
+use crate::a11y::named;
 use crate::menu::float_shadow;
 use crate::theme;
 
@@ -57,6 +58,7 @@ pub fn dialog(
     buttons: impl IntoIterator<Item = Stateful<Div>>,
     on_close: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> Deferred {
+    let title: SharedString = title.into();
     let panel = div()
         .flex()
         .flex_col()
@@ -73,7 +75,7 @@ pub fn dialog(
                 .text_size(px(16.))
                 .line_height(px(24.))
                 .font_weight(FontWeight::BOLD)
-                .child(title.into()),
+                .child(title.clone()),
         )
         .child(div().text_size(px(12.)).child(body))
         .child(
@@ -97,7 +99,11 @@ pub fn dialog(
         .text_color(theme::TEXT)
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(overlay_keys(panel, focus, false, Rc::new(on_close)));
+        .child(named(
+            overlay_keys(panel, focus, false, Rc::new(on_close)).id(ElementId::Name(title.clone())),
+            Role::Dialog,
+            title,
+        ));
     // メニューや余白の札より上。
     deferred(backdrop).with_priority(2)
 }
