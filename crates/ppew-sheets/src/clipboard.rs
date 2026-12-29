@@ -23,6 +23,8 @@ const FORMATS_OUTSIDE: &str = "書式だけの貼り付けは、PPEW の中で�
 #[derive(Clone, Debug, PartialEq)]
 pub struct CopyMark {
     pub sheet: usize,
+    /// シートの追加・削除・並べ替えで番号がずれても追えるように名前も持つ。
+    pub name: String,
     pub rect: Rect,
     pub cut: bool,
     /// 絞り込みで隠れた行を抜いてコピーした（`Edit::Paste` は隠れた行も写すので、文字で貼る）。
@@ -246,6 +248,12 @@ impl Book {
         self.clip = Clip {
             mark: Some(CopyMark {
                 sheet: self.active,
+                name: doc
+                    .wb
+                    .sheet_names()
+                    .get(self.active)
+                    .cloned()
+                    .unwrap_or_default(),
                 rect,
                 cut,
                 visible_only,
@@ -397,16 +405,25 @@ impl Book {
         if a.sheets || a.structure.is_some() {
             self.forget_whatif();
         }
-        let Some(m) = &self.clip.mark else {
+        let Some(m) = &mut self.clip.mark else {
             return;
         };
+        // シートの操作はコピー元のセルを変えない: 元のシートが残っていれば番号だけ直す（186）。
+        if a.sheets {
+            let names = self.doc.as_ref().map(|d| d.wb.sheet_names());
+            match names.and_then(|n| n.iter().position(|n| *n == m.name)) {
+                Some(i) => m.sheet = i,
+                None => self.clip.drop_mark(),
+            }
+            return;
+        }
         let touched = a.cells.iter().any(|&(s, r, c)| {
             s as usize == m.sheet
                 && r >= 1
                 && c >= 1
                 && m.rect.contains(r as usize - 1, c as usize - 1)
         });
-        if touched || a.sheets || a.structure.is_some() {
+        if touched || a.structure.is_some() {
             self.clip.drop_mark();
         }
     }
@@ -756,7 +773,6 @@ mod tests {
     #[test]
     fn clipboard_across_sheets_copy_and_cut() {
         let mut b = book();
-        // シートの追加は点線を解くので、先に足す
         assert!(b.add_sheet());
         let second = b.active;
         assert!(b.switch(0));
@@ -784,6 +800,26 @@ mod tests {
         assert_eq!(input(&b, 0, 0), "4");
         assert!(b.switch(0));
         assert_eq!(input(&b, r, c), "");
+    }
+
+    #[test]
+    fn clipboard_survives_adding_a_sheet_before_the_source() {
+        let mut b = book();
+        assert!(b.add_sheet());
+        assert!(b.switch(0));
+        let (r, c) = blank_area(&mut b);
+        put(&mut b, (r, c), "8");
+        select(&mut b, (r, c), (r, c));
+        let mut board = None;
+        cmd(&mut b, "c", &mut board);
+        // 元の右に足してから、元を右へ動かす（番号がずれる）
+        assert!(b.add_sheet());
+        assert!(b.switch(0));
+        assert!(b.drop_tab(0, 2));
+        assert!(b.switch(0));
+        select(&mut b, (0, 0), (0, 0));
+        cmd(&mut b, "v", &mut board);
+        assert_eq!(input(&b, 0, 0), "8", "{:?}", b.notice);
     }
 
     #[test]

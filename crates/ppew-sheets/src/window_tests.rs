@@ -154,6 +154,22 @@ fn copying_a_selected_chart_keeps_the_clipboard() {
     assert_eq!(input(&w, 4, 4), "9");
 }
 
+/// コピーの後に「＋」でシートを足して貼れる（186）。
+#[gpui::test]
+fn paste_after_adding_a_sheet() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        fill(b, vec![(1, 1, "5".into()), (4, 4, "9".into())])
+    });
+    w.keys("secondary-c");
+    w.press("sheet-add");
+    w.keys("secondary-v");
+    assert_eq!(
+        book(&w, |b| (b.active, b.src().value(0, 0))),
+        (1, "5".to_string())
+    );
+}
+
 /// 道具バーの大きさと数式バーの番地は打てる欄で、打った字はセルに入らない。
 #[test]
 fn size_and_address_boxes_take_typing() {
