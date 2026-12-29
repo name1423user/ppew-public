@@ -193,13 +193,15 @@ fn functions_typo_function_saves_as_plain_formula() {
     // 触らずに保存し直すと、元の `<f>` のまま
     let xml = sheet_xml(save_xlsx_preserving(&out, &back).unwrap());
     assert!(cell_xml(&xml, "A20").contains("<f>SUMM(A1)</f>"), "{xml}");
-    // 知っている関数の動的配列は、1x1 でもまだ書き換えられない（境目）。知らない関数を含んでも、
-    // こぼれる式は断る
-    for f in [
-        "=SEQUENCE(1)",
-        "=IF(TRUE,SEQUENCE(2),SUMM(1))",
-        "=SUMM(1)+SEQUENCE(2)",
-    ] {
+    // 動的配列の関数でも、答えが1マスなら書ける（境目）。知らない関数を含んでも、こぼれる式は断る
+    let mut wb = open_xlsx_bytes(&orig).unwrap();
+    wb.set_input(0, 20, 1, "=SEQUENCE(1)").unwrap();
+    let xml = sheet_xml(save_xlsx_preserving(&orig, &wb).unwrap());
+    assert!(
+        cell_xml(&xml, "A20").contains("<f>_xlfn.SEQUENCE(1)</f><v>1</v>"),
+        "{xml}"
+    );
+    for f in ["=IF(TRUE,SEQUENCE(2),SUMM(1))", "=SUMM(1)+SEQUENCE(2)"] {
         let mut wb = open_xlsx_bytes(&orig).unwrap();
         wb.set_input(0, 20, 1, f).unwrap();
         let e = save_xlsx_preserving(&orig, &wb).unwrap_err();

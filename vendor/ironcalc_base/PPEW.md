@@ -1,6 +1,6 @@
 # PPEW での手直し（docs/DECISIONS.md D-172）
 
-crates.io の `ironcalc_base` 0.9.1（MIT OR Apache-2.0、LICENSE-*）の写し。直したのは10:
+crates.io の `ironcalc_base` 0.9.1（MIT OR Apache-2.0、LICENSE-*）の写し。直したのは11:
 
 - `src/expressions/utils/mod.rs` の `is_valid_a1_identifier`: 名前の1文字目を `is_ascii_alphabetic` から `is_alphabetic` にした（日本語で始まる定義された名前を計算できる）。
 - `Model::pinned`（`src/model.rs`・`src/evaluation.rs` の `run_top`・`src/new_empty.rs`。`PPEW:` の印）: 指定したセルは計算せず、渡した値にする（外部参照・Web 関数・未対応の関数の保存値を、それを参照する式にも使わせる）。
@@ -12,6 +12,7 @@ crates.io の `ironcalc_base` 0.9.1（MIT OR Apache-2.0、LICENSE-*）の写し�
 - `src/formatter/`: 日本語の曜日（aaa・aaaa）と和暦（g・gg・ggg・e・ee）、地域だけの指定 `[$-411]` を読む（`PPEW:` の印）。
 - `OFFSET` の空欄の高さ・幅（`OFFSET(a,0,0,1,)`）は、省略と同じく参照の大きさにする（前は #REF!。`PPEW:` の印）。
 - 検索の関数（VLOOKUP・HLOOKUP・LOOKUP・MATCH・XLOOKUP・XMATCH）は、列全体・行全体の参照を使っている範囲まで読む（前は 1,048,576 行を毎回読み、開くのが終わらなかった。`PPEW:` の印）。
+- `src/expressions/parser/static_analysis.rs`: SUMPRODUCT・LOOKUP の引数と INDEX の配列の中（IF を除く）には `@` を足さない（`SUMPRODUCT((MONTH(A2:A13)=1)*C2:C13)` を開くと答えが変わった）。1セルを指す名前は1つの値と数える（`ROUND(名前,0)` が `=@ROUND(…)` になった）。`PPEW:` の印。
 
 ほかに除いたもの: テスト・例・作者欄（公開リポジトリの個人情報の検査に当たる例のメールアドレスを含むため）。版を上げるときは写し直して同じ直しを当てる。上流が直したらこのフォルダと `[patch.crates-io]` を消す。
 

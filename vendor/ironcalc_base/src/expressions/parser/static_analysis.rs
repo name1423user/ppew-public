@@ -20,6 +20,62 @@ fn is_range_reference(s: &str) -> bool {
     get_re().is_match(s)
 }
 
+// PPEW: Excel evaluates these arguments as arrays without Ctrl+Shift+Enter,
+// so `SUMPRODUCT((MONTH(A2:A13)=1)*C2:C13)` gets no `@`.
+fn is_array_argument(kind: &Function, index: usize) -> bool {
+    matches!(kind, Function::Sumproduct | Function::Lookup)
+        || (matches!(kind, Function::Index) && index == 0)
+}
+
+// Inside such an argument only IF still intersects.
+fn add_in_array_argument(node: &mut Node) {
+    match node {
+        Node::UnaryKind { right, .. } => add_in_array_argument(right),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => {
+            add_in_array_argument(left);
+            add_in_array_argument(right);
+        }
+        Node::FunctionKind {
+            kind: Function::If, ..
+        } => add_implicit_intersection(node, false),
+        Node::FunctionKind { args, .. } => args.iter_mut().for_each(add_in_array_argument),
+        _ => {}
+    }
+}
+
+// The inverse: an `@` there was not added on import, so it is meaningful.
+fn remove_in_array_argument(node: &mut Node) {
+    match node {
+        Node::UnaryKind { right, .. } => remove_in_array_argument(right),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => {
+            remove_in_array_argument(left);
+            remove_in_array_argument(right);
+        }
+        Node::FunctionKind {
+            kind: Function::If, ..
+        } => remove_redundant_implicit_intersection(node, false),
+        Node::FunctionKind { args, .. } => args.iter_mut().for_each(remove_in_array_argument),
+        _ => {}
+    }
+}
+
+/// PPEW: whether the text of a defined name is a single cell, like `Sheet1!$H$1`.
+fn is_cell_reference(s: &str) -> bool {
+    !s.contains([':', '(', ','])
+        && s.rsplit_once('!').is_some_and(|(_, cell)| {
+            cell.ends_with(|c: char| c.is_ascii_digit())
+                && cell.chars().all(|c| c == '$' || c.is_ascii_alphanumeric())
+        })
+}
+
 /*
 
 # NOTES on the Implicit Intersection operator: @
@@ -171,7 +227,9 @@ pub fn add_implicit_intersection(node: &mut Node, add: bool) {
             let arg_count = args.len();
             let signature = get_function_args_signature(kind, arg_count);
             for index in 0..arg_count {
-                if matches!(signature[index], Signature::Scalar)
+                if is_array_argument(kind, index) {
+                    add_in_array_argument(&mut args[index]);
+                } else if matches!(signature[index], Signature::Scalar)
                     && matches!(
                         run_static_analysis_on_node(&args[index]),
                         StaticResult::Range(_, _) | StaticResult::Unknown
@@ -276,8 +334,12 @@ pub fn remove_redundant_implicit_intersection(node: &mut Node, add: bool) {
             for index in 0..arg_count {
                 // Scalar arguments are an intersecting context; vector arguments
                 // (ranges/arrays) are not.
-                let child_add = matches!(signature[index], Signature::Scalar);
-                remove_redundant_implicit_intersection(&mut args[index], child_add);
+                if is_array_argument(kind, index) {
+                    remove_in_array_argument(&mut args[index]);
+                } else {
+                    let child_add = matches!(signature[index], Signature::Scalar);
+                    remove_redundant_implicit_intersection(&mut args[index], child_add);
+                }
             }
         }
     };
@@ -376,6 +438,8 @@ pub(crate) fn run_static_analysis_on_node(node: &Node) -> StaticResult {
         | Node::CompareKind { left, right, .. } => static_analysis_op_nodes(left, right),
 
         // defined names
+        // PPEW: a name for one cell is a scalar, so that `ROUND(name,0)` gets no `@`.
+        Node::DefinedNameKind(v) if is_cell_reference(&v.2) => StaticResult::Scalar,
         Node::DefinedNameKind(_) => {
             // TODO: We could do better if we tracked the defined names
             StaticResult::Unknown
