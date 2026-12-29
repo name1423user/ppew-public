@@ -1286,6 +1286,47 @@ impl SheetsApp {
         }
     }
 
+    /// 「シートを削除」（下の帯・右クリック・⌘K）。中身のあるシートは確かめてから消す。
+    // mutants: untested — 確認の画面の配線。聞くかどうかと削除は structure_edit_sheet_delete_* でテスト済み
+    pub(crate) fn delete_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready(b) = &mut self.phase else {
+            return;
+        };
+        if !b.delete_sheet_asks() {
+            b.delete_sheet();
+            cx.notify();
+            return;
+        }
+        let sheet = b.active;
+        let name = b.current().0.clone();
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("シート「{name}」を削除しますか？"),
+            Some("このシートの中身もいっしょに削除します（元に戻せます）。"),
+            &[
+                gpui::PromptButton::ok("削除"),
+                gpui::PromptButton::cancel("キャンセル"),
+            ],
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let _ = view.update(cx, |v, cx| {
+                if let Phase::Ready(b) = &mut v.phase
+                    && b.active == sheet
+                    && b.current().0 == name
+                {
+                    b.delete_sheet();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// ⌘K・道具バーの「機能を検索」: コマンド検索を開閉する。打つ文字が届くよう焦点は表（入力の経路）へ。
     // mutants: untested — window.focus と cx.notify の配線。開閉と欄の扱いは Book::toggle_palette（command_palette_*）でテスト済み
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1409,7 +1450,7 @@ impl SheetsApp {
             C::Struct(s) => self.run_structure(&s, cx),
             C::AddSheet => self.sheet_op(Book::add_sheet, cx),
             C::DuplicateSheet => self.sheet_op(Book::duplicate_sheet, cx),
-            C::DeleteSheet => self.sheet_op(Book::delete_sheet, cx),
+            C::DeleteSheet => self.delete_sheet(window, cx),
             C::MoveSheet(right) => self.book_op(
                 |b| {
                     b.move_sheet(right);

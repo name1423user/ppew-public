@@ -157,6 +157,30 @@ impl Book {
         true
     }
 
+    /// 削除の前に確かめるか: 中身のあるシート（値・式・書式・図・グラフ・コメントなど）。
+    /// 入力中の文字は先に確定して中身に数える。
+    pub(crate) fn delete_sheet_asks(&mut self) -> bool {
+        if !self.can_delete_sheet() || !self.settle_for_sheet_op() {
+            return false;
+        }
+        let sheet = self.active as u32;
+        let Some(wb) = self.doc.as_ref().map(|d| &d.wb) else {
+            return false;
+        };
+        wb.sheet_dims(sheet) != (0, 0)
+            || !wb.chart_anchors(sheet).is_empty()
+            || !wb.pivots(sheet).is_empty()
+            || !wb.duplicate_losses(sheet).is_empty()
+            || !wb.validations(sheet).is_empty()
+            || !wb.cond_formats(sheet).is_empty()
+            || wb.auto_filter(sheet).is_some()
+            // コメントを見られる公開の口はこれだけ
+            || wb
+                .preflight()
+                .iter()
+                .any(|f| f.sheet == self.active && f.message.ends_with("コメントがあります"))
+    }
+
     /// 表示中のシートを削除する（1歩で元に戻せる）。最後の1枚は ppew-sml が断り、文言を通知に出す。
     pub fn delete_sheet(&mut self) -> bool {
         if !self.settle_for_sheet_op() {
@@ -580,6 +604,18 @@ mod structure_edit_sheets {
         let mut b = book_with_hidden_middle();
         assert!(b.drop_tab(2, 0));
         assert_eq!(names(&b), [n[2].clone(), n[0].clone(), n[1].clone()]);
+    }
+
+    #[test]
+    fn structure_edit_sheet_delete_asks_only_with_content() {
+        let mut b = book();
+        assert!(!b.delete_sheet_asks(), "1枚だけは消せないので聞かない");
+        assert!(b.add_sheet());
+        assert!(!b.delete_sheet_asks(), "空のシート");
+        b.type_text(None, "=1");
+        assert!(b.delete_sheet_asks(), "入力中の文字も中身");
+        b.show_sheet(0);
+        assert!(b.delete_sheet_asks(), "値のあるシート");
     }
 
     #[test]

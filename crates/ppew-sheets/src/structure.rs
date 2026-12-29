@@ -329,7 +329,25 @@ impl Book {
         if self.doc.is_none() || !cmd.enabled(self.sel.whole) || !self.commit_edit() {
             return false;
         }
-        let edit = cmd.edit(self.active, &self.sel.rect(self.state.sel));
+        let rect = self.sel.rect(self.state.sel);
+        let mut edit = cmd.edit(self.active, &rect);
+        // 絞り込み中の行の削除は見えている行だけ（1歩で元に戻す）。
+        if *cmd == StructCmd::DeleteRows && self.has_filtered(rect.r0, rect.r1) {
+            let rows: Vec<i32> = self
+                .unfiltered_runs(rect.r0, rect.r1)
+                .into_iter()
+                .flat_map(|(a, z)| a..=z)
+                .filter_map(|r| i32::try_from(r + 1).ok())
+                .collect();
+            if rows.is_empty() {
+                return false;
+            }
+            edit = Edit::Clean {
+                sheet: self.active as u32,
+                cells: Vec::new(),
+                delete_rows: rows,
+            };
+        }
         self.apply_structure(edit)
     }
 

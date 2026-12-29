@@ -820,6 +820,10 @@ impl Book {
             return true;
         }
         let (sheet, at) = (e.sheet, e.at);
+        if self.in_pivot(sheet, &Rect::cell(at)) {
+            self.notice = Some(crate::pivot_ui::INTO_PIVOT.into());
+            return false;
+        }
         let edit = Edit::SetInput {
             sheet: sheet as u32,
             row: at.0 as i32 + 1,
@@ -1120,9 +1124,14 @@ impl Book {
         let src = self.src();
         let mut cells = Vec::new();
         // 列全体・行全体の選択は表の外まで及ぶが、表の外のセルは空。
-        for r in rect.r0..=rect.r1.min(src.rows().saturating_sub(1)) {
+        let rows = self.unfiltered_runs(rect.r0, rect.r1.min(src.rows().saturating_sub(1)));
+        for r in rows.into_iter().flat_map(|(a, z)| a..=z) {
             for c in rect.c0..=rect.c1.min(src.cols().saturating_sub(1)) {
                 if !src.input(r, c).is_empty() {
+                    if self.in_pivot(sheet, &Rect::cell((r, c))) {
+                        self.notice = Some(crate::pivot_ui::INTO_PIVOT.into());
+                        return;
+                    }
                     cells.push((r as i32 + 1, c as i32 + 1, String::new()));
                 }
             }

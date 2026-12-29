@@ -399,6 +399,10 @@ impl Book {
         ) else {
             return false;
         };
+        if self.in_pivot(m.sheet, &crate::ui_layout::Rect::cell(m.at)) {
+            self.notice = Some(crate::pivot_ui::INTO_PIVOT.into());
+            return false;
+        }
         self.apply_structure(Edit::SetInput {
             sheet: m.sheet as u32,
             row,
