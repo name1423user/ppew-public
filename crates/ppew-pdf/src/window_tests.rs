@@ -750,6 +750,28 @@ fn window_double_click_adds_and_edits_text() {
 }
 
 #[test]
+fn window_confirmed_annotations_are_autosaved_while_text_is_being_typed() {
+    let (mut win, path) = opened_text("typing-autosave");
+    let blank = on_page(&win, 20., 70.);
+    double_click(&mut win, blank);
+    win.typ("done");
+    win.keys("secondary-enter");
+    let other = on_page(&win, 100., 30.);
+    double_click(&mut win, other);
+    win.typ("half");
+    win.cx.executor().advance_clock(ppew_ui::files::DELAY * 2);
+    win.cx.run_until_parked();
+    let data = std::fs::read(&path).unwrap();
+    let saved = ppew_pdfcore::save::load_annotations(&data, &Default::default()).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].value.contents, "done");
+    // 打ちかけはそのまま続けて確定できる。
+    assert!(win.shown("annot-text-field"));
+    win.keys("secondary-enter");
+    assert_eq!(anns(&win).len(), 2);
+}
+
+#[test]
 fn window_right_click_menu_follows_the_spot() {
     use ppew_pdfcore::save::AnnotationKind::{Highlight, Note};
     let (mut win, _path) = opened_text("ctx");
