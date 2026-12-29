@@ -628,6 +628,11 @@ impl WriterApp {
                     self.section = 0;
                     self.preview = None;
                     self.open = Some(open);
+                    // 開いた時から記録中なら、設定の作成者名で記録する。
+                    let author = self.author_name();
+                    if let Some(o) = self.open.as_mut().filter(|o| o.input.is_tracking()) {
+                        o.input.set_tracking(Some(&author));
+                    }
                     self.need_focus = true;
                     // 前の文書の版の画面は持ち越さない。
                     self.versions = None;
@@ -1109,11 +1114,7 @@ impl WriterApp {
                 return;
             }
             if combo != LineCombo::Pass {
-                let text = cx.read_from_clipboard().and_then(|i| i.text());
-                if let (LineCombo::Paste, Some(t), Some(l)) = (combo, text, self.line_input()) {
-                    l.replace(None, &t);
-                    self.line_changed(cx);
-                }
+                self.line_edit(combo, shift, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1342,6 +1343,35 @@ impl WriterApp {
     }
 
     /// 文字・変換の入力を受ける1行の欄（開いていれば）。
+    /// 1行の欄の ⌘C・⌘X・⌘V・⌘Z。
+    fn line_edit(&mut self, combo: LineCombo, shift: bool, cx: &mut Context<Self>) {
+        let pasted = match combo {
+            LineCombo::Paste => cx.read_from_clipboard().and_then(|i| i.text()),
+            _ => None,
+        };
+        let Some(l) = self.line_input() else { return };
+        let picked = l.selected_text().map(str::to_string);
+        match combo {
+            LineCombo::Copy | LineCombo::Cut => {
+                let Some(picked) = picked else { return };
+                if combo == LineCombo::Cut {
+                    l.replace(None, "");
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(picked));
+            }
+            LineCombo::Paste => {
+                let Some(t) = pasted else { return };
+                l.replace(None, &t);
+            }
+            LineCombo::Undo if !shift => l.undo(),
+            _ => return,
+        }
+        if combo != LineCombo::Copy {
+            self.line_changed(cx);
+        }
+        cx.notify();
+    }
+
     fn line_input(&mut self) -> Option<&mut ppew_ui::line_input::LineInput> {
         if let Some(p) = self.palette.as_mut() {
             return Some(&mut p.input);
@@ -1622,9 +1652,21 @@ impl WriterApp {
     fn paste_clipboard(&mut self, plain: bool, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
         let text = item.as_ref().and_then(ClipboardItem::text);
-        let meta = item.as_ref().and_then(ClipboardItem::metadata);
+        let meta = item.as_ref().and_then(ClipboardItem::metadata).cloned();
+        // 文字が無ければ画像（画面の写しなど）。
+        if text.as_deref().is_none_or(str::is_empty) {
+            let image = item.into_iter().flat_map(ClipboardItem::into_entries);
+            let image = image.into_iter().find_map(|e| match e {
+                gpui::ClipboardEntry::Image(i) => Some(i.bytes),
+                _ => None,
+            });
+            if let Some(data) = image {
+                self.act(cx, |t| t.paste_image(data));
+            }
+            return;
+        }
         self.act(cx, |t| {
-            t.paste_item(text.as_deref(), meta.map(String::as_str), plain)
+            t.paste_item(text.as_deref(), meta.as_deref(), plain)
         });
     }
 

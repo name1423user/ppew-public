@@ -257,7 +257,7 @@ pub(super) fn rpr_inner(
 }
 
 /// 下線・取り消し線・上付き/下付き・隠し文字。
-type Effects = (bool, bool, Option<VertAlign>, bool);
+type Effects = (bool, bool, Option<VertAlign>, bool, Option<&'static str>);
 
 /// フォント名と文字色（`RRGGBB`）。
 type FontColor<'a> = (Option<&'a str>, Option<&'a str>);
@@ -317,6 +317,13 @@ pub(super) fn rpr_inner_run(
         ),
         (&["vanish"], oe.3 != ne.3, flag(pfx, "vanish", Some(ne.3))),
         (
+            &["highlight"],
+            oe.4 != ne.4,
+            ne.4.map_or(String::new(), |c| {
+                format!("<{pfx}highlight {pfx}val=\"{c}\"/>")
+            }),
+        ),
+        (
             &["color"],
             of.1 != nf.1,
             nf.1.map_or(String::new(), |c| {
@@ -375,9 +382,9 @@ fn run_rpr(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8
     });
     let (nsz, nfont, ncol) = (r.size, r.font.as_deref(), r.color.as_deref());
     let oe = orig.map_or_else(Effects::default, |(o, _)| {
-        (o.underline, o.strike, o.vert_align, o.hidden)
+        (o.underline, o.strike, o.vert_align, o.hidden, o.highlight)
     });
-    let ne = (r.underline, r.strike, r.vert_align, r.hidden);
+    let ne = (r.underline, r.strike, r.vert_align, r.hidden, r.highlight);
     match old_rpr {
         Some(p) if (ob, oi, osz, ofont, ocol, oe) == (nb, ni, nsz, nfont, ncol, ne) => {
             xml[p.start..p.end].to_vec()

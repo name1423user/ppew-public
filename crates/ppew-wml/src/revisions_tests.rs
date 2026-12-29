@@ -216,6 +216,7 @@ fn pasted(text: &str, marks: Vec<RevisionMark>, at: usize, clip: &[&str]) -> Vec
     e.set_tracking("A", "d");
     let clip = Clip {
         paras: clip.iter().map(|t| para(t, vec![])).collect(),
+        ..Default::default()
     };
     let pos = Pos {
         block: 0,

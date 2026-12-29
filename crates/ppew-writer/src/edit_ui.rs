@@ -611,7 +611,26 @@ fn read_image(path: &std::path::Path) -> Result<(String, Vec<u8>, u64, u64), Str
     if std::fs::metadata(path).is_ok_and(|m| m.len() > image_ui::IMAGE_MAX_BYTES as u64) {
         return Err("画像が大きすぎます".to_string());
     }
-    let bytes = std::fs::read(path).map_err(|_| "画像を読めませんでした".to_string())?;
+    let mut bytes = std::fs::read(path).map_err(|_| "画像を読めませんでした".to_string())?;
+    // 向きを EXIF で持つ写真は立ててから入れる（そのままだと横につぶれる）。
+    if ppew_core::image::image_ext(&bytes) == Some("jpeg") {
+        bytes = ppew_core::image::check_image(bytes)?.data.to_vec();
+    }
     let (ext, cx, cy) = image_ui::prepare(path, &bytes)?;
     Ok((ext.to_string(), bytes, cx, cy))
+}
+
+#[cfg(test)]
+mod read_image_tests {
+    use super::*;
+
+    #[test]
+    fn a_jpeg_is_checked_before_it_is_read_and_a_broken_one_is_refused() {
+        let dir = std::env::temp_dir().join(format!("ppew-writer-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let p = dir.join("a.jpg");
+        std::fs::write(&p, [0xFF, 0xD8, 0xFF, 0x00]).expect("write");
+        assert!(read_image(&p).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

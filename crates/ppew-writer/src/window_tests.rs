@@ -523,7 +523,7 @@ fn cells_take_clicks_tab_and_the_bar_without_moving_the_paper() {
     assert_eq!(a.cell(), Some((1, 2)));
     a.press("tc-rows");
     a.press("tc-look");
-    a.press("tk-14");
+    a.press("tk-15");
     let fill = a.read(|v| {
         let d = v.open.as_ref().unwrap().input.editor().document();
         table_ui::fill_at(d, 5, TableSel { row: 1, col: 2 }).map(String::from)

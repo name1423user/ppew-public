@@ -178,7 +178,13 @@ fn md_runs(p: &Paragraph) -> String {
         } else {
             format!("{m}{text}{m}")
         };
-        match &r.md_link {
+        // .docx から読んだリンクも行き先を書く
+        let url = r.link.as_ref().and_then(|l| l.url.clone());
+        let link = r
+            .md_link
+            .clone()
+            .or_else(|| url.map(|url| MdLink { url, image: false }));
+        match &link {
             Some(l) => {
                 // 空白・かっこを含む行き先は <> で囲む（改行を含むものは書けないので空白にする）
                 let u = l.url.replace(['\n', '\r'], " ");
@@ -334,6 +340,12 @@ fn lose_in(blocks: &[Block], out: &mut std::collections::BTreeSet<&'static str>)
                 if p.props != ParaProps::default() {
                     out.insert("段落の間隔・インデント・改ページ");
                 }
+                if p.runs
+                    .iter()
+                    .any(|r| r.link.as_ref().is_some_and(|l| l.url.is_none()))
+                {
+                    out.insert("文書の中へのリンク");
+                }
                 if !p.images.is_empty() || p.runs.iter().any(|r| r.new_image.is_some()) {
                     out.insert("画像");
                 }
@@ -415,4 +427,35 @@ pub fn markdown_losses(doc: &Document) -> Vec<String> {
         out.insert("ページ設定（段・向き・セクション）");
     }
     out.into_iter().map(String::from).collect()
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use crate::model::{Hyperlink, Run};
+
+    #[test]
+    fn markdown_keeps_loaded_links_and_names_the_ones_it_cannot() {
+        let link = |url: Option<&str>| Run {
+            text: "a".into(),
+            link: Some(Hyperlink {
+                url: url.map(Into::into),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut d = Document::new_blank();
+        d.body = vec![Block::Paragraph(Paragraph {
+            runs: vec![link(Some("https://example.com/"))].into(),
+            ..Default::default()
+        })];
+        let md = save_md(&d, false).unwrap_or_default();
+        assert_eq!(md, b"[a](https://example.com/)\n");
+        assert!(markdown_losses(&d).is_empty());
+        d.body = vec![Block::Paragraph(Paragraph {
+            runs: vec![link(None)].into(),
+            ..Default::default()
+        })];
+        assert_eq!(markdown_losses(&d), ["文書の中へのリンク"]);
+    }
 }

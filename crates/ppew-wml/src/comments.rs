@@ -93,6 +93,37 @@ impl Editor {
         c
     }
 
+    /// 写したコメント `c` を、`all` と重ならない新しいコメントにする（貼り付け）。
+    pub(crate) fn copied_comment(&self, c: &Comment, all: &[Comment]) -> Comment {
+        let taken = all.iter().chain(self.original_comments());
+        let id = taken.map(|c| c.id).max().map_or(0, |m| m.saturating_add(1));
+        let mut blocks = c.blocks.clone();
+        for b in &mut blocks {
+            if let Block::Paragraph(p) = b {
+                p.source = Default::default();
+                p.runs
+                    .iter_mut()
+                    .for_each(|r| r.source = Default::default());
+            }
+        }
+        let mut n = 0x1000_0000_i64 + i64::from(id);
+        let used = |p: &str| {
+            all.iter()
+                .chain(self.original_comments())
+                .any(|o| o.para_id.eq_ignore_ascii_case(p))
+        };
+        while used(&format!("{n:08X}")) {
+            n += 1;
+        }
+        Comment {
+            id,
+            blocks,
+            para_id: format!("{n:08X}"),
+            source: Default::default(),
+            ..c.clone()
+        }
+    }
+
     /// `from`〜`to` にコメントを付ける。新しいコメントの id を返す。
     pub fn add_comment(
         &mut self,

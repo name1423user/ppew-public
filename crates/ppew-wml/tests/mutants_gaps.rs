@@ -55,6 +55,7 @@ fn paste_accepts_exactly_the_limit() {
     let mut e = editor(vec![para(vec![])]);
     let clip = Clip {
         paras: vec![para(vec![run(&long)])],
+        ..Default::default()
     };
     assert_eq!(e.paste(p(0, 0), &clip), Ok(()));
     let mut e = editor(vec![para(vec![])]);

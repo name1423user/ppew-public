@@ -117,6 +117,11 @@ pub fn exported(path: &std::path::Path) -> String {
 pub enum LineCombo {
     /// クリップボードの文字を欄に入れる。
     Paste,
+    /// 欄で選んでいる文字を写す・切り取る。
+    Copy,
+    Cut,
+    /// 欄の直しを戻す。
+    Undo,
     /// 欄の文字をすべて選ぶ。
     SelectAll,
     /// 本文に効かせない（欄では何もしない）。
@@ -129,7 +134,10 @@ pub fn line_combo(key: &str) -> LineCombo {
     match key {
         "v" => LineCombo::Paste,
         "a" => LineCombo::SelectAll,
-        "b" | "c" | "i" | "u" | "x" | "z" => LineCombo::Swallow,
+        "c" => LineCombo::Copy,
+        "x" => LineCombo::Cut,
+        "z" => LineCombo::Undo,
+        "b" | "i" | "u" => LineCombo::Swallow,
         _ => LineCombo::Pass,
     }
 }
@@ -235,7 +243,10 @@ mod tests {
     fn editing_keys_in_a_line_box_never_reach_the_body() {
         assert_eq!(line_combo("v"), LineCombo::Paste);
         assert_eq!(line_combo("a"), LineCombo::SelectAll);
-        for k in ["b", "c", "i", "u", "x", "z"] {
+        assert_eq!(line_combo("c"), LineCombo::Copy);
+        assert_eq!(line_combo("x"), LineCombo::Cut);
+        assert_eq!(line_combo("z"), LineCombo::Undo);
+        for k in ["b", "i", "u"] {
             assert_eq!(line_combo(k), LineCombo::Swallow);
         }
         for k in ["s", "f", "h", "k", "o", "n", "r"] {

@@ -10,7 +10,24 @@ use crate::model::*;
 const MAX_TWIP: u32 = 31680; // 22 inch
 const MAX_COLUMNS: u32 = 45;
 
-/// 節のヘッダー（フッター）の部品名。無ければ参照（関係の id と部品名）を節に足す。
+/// 節に出るヘッダー（フッター）の部品名。自分の参照が無ければ前の節のものを引き継ぐ（Word と同じ）。
+pub fn shown_part<'a>(
+    secs: &'a [Section],
+    section: usize,
+    kind: &HeaderFooterKind,
+    scope: &HeaderFooterScope,
+) -> Option<&'a str> {
+    secs.get(..=section)?.iter().rev().find_map(|s| {
+        s.header_footer_refs
+            .iter()
+            .find(|r| r.kind == *kind && r.scope == *scope)?
+            .part
+            .as_deref()
+    })
+}
+
+/// 節のヘッダー（フッター）の部品名。前の節から引き継いでいればその部品（直すと両方に出る。Word の
+/// 「前と同じ」と同じ）。どこにも無ければ参照（関係の id と部品名）を節に足す。
 pub(crate) fn header_footer_part(
     secs: &mut [Section],
     hfs: &[HeaderFooter],
@@ -27,12 +44,8 @@ pub(crate) fn header_footer_part(
                 .filter_map(|r| r.part.clone()),
         )
         .collect();
+    let existing = shown_part(secs, section, kind, scope).map(String::from);
     let sec = secs.get_mut(section).ok_or(EditError::OutOfRange)?;
-    let existing = sec
-        .header_footer_refs
-        .iter()
-        .find(|r| r.kind == *kind && r.scope == *scope)
-        .and_then(|r| r.part.clone());
     let part = match existing {
         Some(p) => p,
         None => {

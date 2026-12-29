@@ -820,3 +820,26 @@ fn a_form_field_prompt_fills_only_when_changed() {
     p.commit(&mut ed, "a").unwrap();
     assert_eq!(ed.form_fields()[0].text, "山田");
 }
+
+#[test]
+fn dragging_across_cells_picks_them_for_formats_delete_and_table_commands() {
+    let mut d = table_desk("pick");
+    for (i, text) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        press_cell(&mut d, i / 2, i % 2);
+        d.act(|t| t.commit(text));
+    }
+    press_cell(&mut d, 0, 0);
+    d.act(|t| t.set_cell_end(Some((1, 1))));
+    assert_eq!(d.o.input.picked_cells().len(), 4);
+    d.act(|t| t.toggle(true));
+    assert!(d.o.input.is_bold());
+    let text = d.o.input.copy().expect("copy");
+    assert_eq!(text, "a\tb\nc\td");
+    d.act(|t| t.key(Key::Delete, false));
+    assert_eq!(cell_text(&d, 1, 1), "");
+    d.act(TextInput::undo);
+    assert_eq!(
+        (cell_text(&d, 0, 0), cell_text(&d, 1, 1)),
+        ("a".into(), "d".into())
+    );
+}

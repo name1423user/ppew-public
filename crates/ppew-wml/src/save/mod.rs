@@ -159,7 +159,7 @@ pub fn save_edited_with(
     }
     comments::save_comments(&mut cx, ed, pkg, &mut main_xml)?;
     parts::headers_footers(&mut cx, ed, pkg)?;
-    parts::footnotes(&mut cx, ed, pkg, main_xml.as_deref())?;
+    parts::footnotes(&mut cx, ed, pkg, &mut main_xml)?;
     if let Some(x) = main_xml {
         changes.insert(main.clone(), x);
     }
@@ -168,8 +168,21 @@ pub fn save_edited_with(
             defs::styles_xml(x, ed.original_styles(), &doc.styles)
         })?;
     }
-    if doc.mirror_margins != ed.original_mirror_margins() {
-        cx.defs_part("settings", |x| defs::mirror_xml(x, doc.mirror_margins))?;
+    let mirror = doc.mirror_margins != ed.original_mirror_margins();
+    let track = doc.track_revisions != ed.original_track_revisions();
+    if mirror || track {
+        // 同じ部品なので、1回の書き直しで両方を当てる
+        cx.defs_part("settings", |x| {
+            let a = match mirror {
+                true => defs::mirror_xml(x, doc.mirror_margins)?,
+                false => None,
+            };
+            let b = match track {
+                true => defs::track_xml(a.as_deref().unwrap_or(x), doc.track_revisions)?,
+                false => None,
+            };
+            Ok(b.or(a))
+        })?;
     }
     if &doc.numbering != ed.original_numbering() {
         cx.defs_part("numbering", |x| {

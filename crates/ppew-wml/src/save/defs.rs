@@ -346,40 +346,79 @@ pub(super) fn numbering_xml(
     Ok(Some(splice(xml, reps)))
 }
 
+/// 設定の並びで `mirrorMargins` より前に置くもの。
+const BEFORE_MIRROR: [&str; 14] = [
+    "writeProtection",
+    "view",
+    "zoom",
+    "removePersonalInformation",
+    "removeDateAndTime",
+    "doNotDisplayPageBoundaries",
+    "displayBackgroundShape",
+    "printPostScriptOverText",
+    "printFractionalCharacterWidth",
+    "printFormsData",
+    "embedTrueTypeFonts",
+    "embedSystemFonts",
+    "saveSubsetFonts",
+    "saveFormsData",
+];
+
+/// `mirrorMargins` から `trackRevisions` の手前まで。
+const BEFORE_TRACK: [&str; 16] = [
+    "mirrorMargins",
+    "alignBordersAndEdges",
+    "bordersDoNotSurroundHeader",
+    "bordersDoNotSurroundFooter",
+    "gutterAtTop",
+    "hideSpellingErrors",
+    "hideGrammaticalErrors",
+    "activeWritingStyle",
+    "proofState",
+    "formsDesign",
+    "attachedTemplate",
+    "linkStyles",
+    "stylePaneFormatFilter",
+    "stylePaneSortMethod",
+    "documentType",
+    "mailMerge",
+];
+
 /// `settings.xml` の `mirrorMargins` を足すか消す。ほかの設定は元のまま。
 pub(super) fn mirror_xml(xml: &[u8], on: bool) -> Result<Option<Vec<u8>>, SaveError> {
-    /// 設定の並びで `mirrorMargins` より前に置くもの。
-    const BEFORE: [&str; 14] = [
-        "writeProtection",
-        "view",
-        "zoom",
-        "removePersonalInformation",
-        "removeDateAndTime",
-        "doNotDisplayPageBoundaries",
-        "displayBackgroundShape",
-        "printPostScriptOverText",
-        "printFractionalCharacterWidth",
-        "printFormsData",
-        "embedTrueTypeFonts",
-        "embedSystemFonts",
-        "saveSubsetFonts",
-        "saveFormsData",
-    ];
+    setting_xml(xml, "mirrorMargins", on, &[&BEFORE_MIRROR])
+}
+
+/// `settings.xml` の `trackRevisions` を足すか消す。
+pub(super) fn track_xml(xml: &[u8], on: bool) -> Result<Option<Vec<u8>>, SaveError> {
+    let before: [&[&str]; 3] = [&BEFORE_MIRROR, &BEFORE_TRACK, &["revisionView"]];
+    setting_xml(xml, "trackRevisions", on, &before)
+}
+
+fn setting_xml(
+    xml: &[u8],
+    name: &str,
+    on: bool,
+    before: &[&[&str]],
+) -> Result<Option<Vec<u8>>, SaveError> {
     let root = parse_raw(xml)?;
     let p = root.prefix().to_string();
     let el = if on {
-        format!("<{p}mirrorMargins/>")
+        format!("<{p}{name}/>")
     } else {
         String::new()
     };
-    let at = match root.kid("mirrorMargins") {
+    let at = match root.kid(name) {
         Some(k) => k.start..k.end,
         None if !on => return Ok(None),
         None if root.is_empty_el() => {
             return super::parts::append_to_root(xml, &el).map(Some);
         }
         None => {
-            let next = root.kids.iter().find(|k| !BEFORE.contains(&&*k.name));
+            let next = root
+                .kids
+                .iter()
+                .find(|k| !before.iter().any(|b| b.contains(&&*k.name)));
             let i = next.map_or(root.close_start, |k| k.start);
             i..i
         }

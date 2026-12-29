@@ -8,15 +8,15 @@ fn u32_attr(n: &Node, key: &str) -> Option<u32> {
     n.attr(key).and_then(|v| v.trim().parse().ok())
 }
 
-/// (`docDefaults` の文字の大きさとフォント, スタイルの一覧)。使われるフォント名は `fonts` に足す。
+/// (`docDefaults` の文字の大きさ・フォント, スタイルの一覧, `docDefaults` の段落の書式)。使われるフォント名は `fonts` に足す。
 pub(super) fn parse_styles_xml(
     xml: &[u8],
     part: &str,
     budget: &mut Budget,
     fonts: &mut std::collections::BTreeSet<String>,
-) -> Result<(Option<u32>, Face, Vec<Style>), LoadError> {
+) -> Result<(Option<u32>, Face, Vec<Style>, ParaProps), LoadError> {
     let Some(root) = parse_tree(xml, budget)? else {
-        return Ok((None, Face::default(), vec![]));
+        return Ok(Default::default());
     };
     super::document::collect_fonts(&root, fonts);
     let defaults = root
@@ -79,7 +79,12 @@ pub(super) fn parse_styles_xml(
             })
         })
         .collect();
-    Ok((default_size, default_face, styles))
+    let default_para = root
+        .child("docDefaults")
+        .and_then(|d| d.child("pPrDefault")?.child("pPr"))
+        .map(super::document::parse_para_props)
+        .unwrap_or_default();
+    Ok((default_size, default_face, styles, default_para))
 }
 
 /// テーマの `a:fontScheme` を、`w:rFonts` のテーマ指定の名前で引ける表にする。和文は `Jpan` を優先する。
@@ -176,13 +181,20 @@ pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Num
     Ok(out)
 }
 
-/// `settings.xml` の（`evenAndOddHeaders`, `mirrorMargins`, `defaultTabStop`）。
+/// `settings.xml` の（`evenAndOddHeaders`, `mirrorMargins`, `defaultTabStop`, `trackRevisions`）。
 pub(super) fn parse_settings(
     xml: &[u8],
     budget: &mut Budget,
-) -> Result<(bool, bool, Option<u32>), LoadError> {
-    Ok(parse_tree(xml, budget)?.map_or((false, false, None), |r| {
-        let tab = r.child("defaultTabStop").and_then(|t| u32_attr(t, "val"));
-        (r.flag("evenAndOddHeaders"), r.flag("mirrorMargins"), tab)
-    }))
+) -> Result<(bool, bool, Option<u32>, bool), LoadError> {
+    Ok(
+        parse_tree(xml, budget)?.map_or((false, false, None, false), |r| {
+            let tab = r.child("defaultTabStop").and_then(|t| u32_attr(t, "val"));
+            (
+                r.flag("evenAndOddHeaders"),
+                r.flag("mirrorMargins"),
+                tab,
+                r.flag("trackRevisions"),
+            )
+        }),
+    )
 }

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use crate::edit::{Edit, EditError, Editor, Pos, char_len};
+use crate::edit::{Edit, EditError, Editor, Pos, char_len, split_runs};
 use crate::model::*;
 use crate::revisions::{marks_after_delete, marks_after_insert};
 
@@ -131,6 +131,45 @@ fn set_text(p: &mut Paragraph, range: Range<usize>, with: &str) {
     if n != range.len() {
         marks_after_delete(p, range.start, range.end);
         marks_after_insert(p, range.start, n);
+    }
+}
+
+/// 読み込んだフィールドを、貼り付け先でも保存できる形にする。図・表の番号は新しいフィールドのランにして
+/// 振り直せるまま残し、ほかは表示の文字になる。
+/// shortcut: ラベルが図・表でない番号、`\r` などの指定がある番号も文字になる。
+pub(crate) fn detach_fields(p: &mut Paragraph) {
+    let found: Vec<_> = seqs(p)
+        .into_iter()
+        .filter(|(s, _)| !s.keep && !s.repeat && !s.hidden && s.restart.is_none())
+        .filter_map(|(s, range)| {
+            let field = match s.label.as_str() {
+                "図" => PageField::SeqFigure,
+                "表" => PageField::SeqTable,
+                _ => return None,
+            };
+            Some((range?, field))
+        })
+        .collect();
+    for (range, field) in found {
+        let runs: &mut Vec<Run> = &mut p.runs;
+        let i = split_runs(runs, range.start);
+        let j = split_runs(runs, range.end);
+        let Some(first) = runs.get(i).filter(|r| r.new_field.is_none()) else {
+            continue;
+        };
+        let mut one = first.clone();
+        one.text = runs
+            .get(i..j)
+            .into_iter()
+            .flatten()
+            .map(|r| &*r.text)
+            .collect();
+        one.new_field = Some(field);
+        runs.splice(i..j, [one]);
+    }
+    if !p.fields.is_empty() {
+        p.fields.clear();
+        p.runs.iter_mut().for_each(|r| r.field = None);
     }
 }
 
