@@ -1402,6 +1402,7 @@ impl Book {
     /// 選択を動かしてよければ true（同じセルを押した・確定できなかったときは false）。
     pub fn click_cell(&mut self, at: (usize, usize), clicks: usize) -> bool {
         let active = self.active;
+        let at = self.src().merge_at(at.0, at.1).map_or(at, |m| (m.r0, m.c0));
         if self
             .edit
             .as_ref()

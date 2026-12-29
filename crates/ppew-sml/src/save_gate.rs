@@ -41,6 +41,22 @@ impl Edit {
     }
 }
 
+/// 計算の部品（IronCalc）の英語の断りで、操作で起こせるものを日本語にする。
+fn japanese(e: String) -> String {
+    let m = if e.contains("more than one cell has content") {
+        "中身のあるマスが2つ以上あるので、結合できません"
+    } else if e.contains("part of a merged cell") {
+        "結合したマスの一部は変えられません"
+    } else if e.starts_with("Range intersects the merged cell") {
+        "結合したマスと重なっています。先に結合を解除してください"
+    } else if e.contains("array formula") {
+        "配列数式の一部は変えられません"
+    } else {
+        return e;
+    };
+    m.to_string()
+}
+
 /// 理由の1文目（後ろの「元に戻すと保存できます」は、始めなかった操作には当てはまらない）。
 fn first_sentence(why: &str) -> &str {
     why.split('。').next().unwrap_or(why)
@@ -86,7 +102,11 @@ impl Workbook {
 
     /// 操作を適用して履歴に積む（やり直しの列は消える）。失敗したら何も変えない。
     /// 当てると保存できなくなる操作は、理由を返して何も変えない（やり直しの列も残る）。
-    pub fn apply(&mut self, mut edit: Edit) -> Result<Applied, String> {
+    pub fn apply(&mut self, edit: Edit) -> Result<Applied, String> {
+        self.apply_gated(edit).map_err(japanese)
+    }
+
+    fn apply_gated(&mut self, mut edit: Edit) -> Result<Applied, String> {
         edit.clean_text();
         let preserving = matches!(self.save_target, SaveTarget::Preserving(_));
         let skip = match self.save_target {
