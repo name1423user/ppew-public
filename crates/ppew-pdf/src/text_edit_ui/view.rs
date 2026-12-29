@@ -367,6 +367,9 @@ impl PdfApp {
         let x1 = lines.iter().map(|l| l.x1).fold(f64::NEG_INFINITY, f64::max) as f32;
         let top = (first.baseline - first.font_size) as f32;
         let bottom = (last.baseline + 0.35 * last.font_size) as f32;
+        let [x0, top, x1, bottom] = first
+            .display_rect([x0, top, x1, bottom].map(f64::from))
+            .map(|v| v as f32);
         Some(
             div()
                 .absolute()

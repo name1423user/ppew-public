@@ -1,6 +1,7 @@
 //! 文字の編集の土台（PD-M1-6、POC-003）。hayro の解釈から文字の位置を取り、行と段落を推定する。
 //!
 //! 座標はページの左上が原点・下向きが正・単位は pt（回転したページは見た目の向き）。
+//! 見た目で横倒し・逆さの行は、原点の周りに向きを戻した座標で持つ（[`TextLine::turn`]）。
 //! 判定できない所（表・斜め・縦書き・重なり・Unicode が取れない文字）は [`EditUnit::SingleLine`] にする。
 //! 限界（shortcut）: 上付き・下付きは別の行になり段落が切れる。段組は行の隙間で分けるだけで、
 //! 段をまたぐ読み順は決めない。同じ大きさ・同じ間隔の「短い1行目＋本文」は1段落になる。
@@ -46,8 +47,49 @@ pub struct TextLine {
     pub x1: f64,
     pub baseline: f64,
     pub font_size: f64,
-    /// `text` の1文字ごとの左端と右端。分からない行（回転・縦書きなど）は空。
+    /// `text` の1文字ごとの左端と右端。分からない行（斜め・縦書きなど）は空。
     pub cells: Vec<(f64, f64)>,
+    /// 見た目の文字の向き（時計回りに 0・90・180・270 度。90 は上から下へ読む）。
+    /// `x0`・`x1`・`baseline`・`cells` は、この向きを 0 に戻した座標。
+    pub turn: u16,
+}
+
+impl TextLine {
+    /// 見た目の点を、この行の座標にする。
+    pub fn to_line(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        match self.turn {
+            90 => [y, -x],
+            180 => [-x, -y],
+            270 => [-y, x],
+            _ => [x, y],
+        }
+    }
+
+    /// この行の座標の矩形 `[x0,y0,x1,y1]` を見た目の矩形にする。
+    pub fn display_rect(&self, [x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
+        match self.turn {
+            90 => [-y1, x0, -y0, x1],
+            180 => [-x1, -y1, -x0, -y0],
+            270 => [y0, -x1, y1, -x0],
+            _ => [x0, y0, x1, y1],
+        }
+    }
+
+    /// 見た目の矩形をこの行の座標にする。
+    pub fn rect_to_line(&self, [x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
+        let ([ax, ay], [bx, by]) = (self.to_line([x0, y0]), self.to_line([x1, y1]));
+        [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]
+    }
+}
+
+/// 表示の向きを `turn` 度ぶん戻す変換（[`TextLine::to_line`] と同じ）。
+fn unturn(turn: u16) -> Affine {
+    Affine::new(match turn {
+        90 => [0.0, -1.0, 1.0, 0.0, 0.0, 0.0],
+        180 => [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+        270 => [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
+        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,9 +113,9 @@ struct Collector {
     over: bool,
     /// 見えない文字（描画モード 3 など）も集めるか。
     invisible: bool,
-    /// [見える, 見えない]。混ぜると重なって行が崩れるので分けて持つ。
-    glyphs: [Vec<G>; 2],
-    odd: [Vec<TextLine>; 2],
+    /// [見える, 見えない] の、向き（0・90・180・270 度）ごと。混ぜると重なって行が崩れるので分けて持つ。
+    glyphs: [[Vec<G>; 4]; 2],
+    odd: [[Vec<TextLine>; 4]; 2],
 }
 
 impl<'a> Device<'a> for Collector {
@@ -102,8 +144,24 @@ impl<'a> Device<'a> for Collector {
         let vertical = !matches!(run.writing_mode(), WritingMode::Horizontal);
         let mut items = Vec::with_capacity(gl.len());
         let mut upright = !vertical;
+        // 文字の送りの向き（最初の字で決める）。
+        let turn: u16 = match gl.first() {
+            Some(pg) if !vertical => {
+                let [a, b, ..] = (props.transform * pg.transform()).as_coeffs();
+                if b > a.abs() {
+                    90
+                } else if -b > a.abs() {
+                    270
+                } else if a < 0.0 {
+                    180
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
         for pg in gl {
-            let t: Affine = props.transform * pg.transform();
+            let t: Affine = unturn(turn) * props.transform * pg.transform();
             let [a, b, c, d, e, f] = t.as_coeffs();
             // 傾けただけ（合成の斜体）の字は、縦の倍率が文字の大きさ。
             let italic = b == 0.0 && c.abs() < 0.25 * d.abs();
@@ -157,18 +215,20 @@ impl<'a> Device<'a> for Collector {
         if gs.is_empty() {
             return;
         }
+        let side = usize::from(turn / 90);
         if upright {
-            self.glyphs[usize::from(hidden)].extend(gs);
+            self.glyphs[usize::from(hidden)][side].extend(gs);
         } else {
             let x0 = gs.iter().map(|g| g.x).fold(f64::INFINITY, f64::min);
             let x1 = gs.iter().map(|g| g.end).fold(f64::NEG_INFINITY, f64::max);
-            self.odd[usize::from(hidden)].push(TextLine {
+            self.odd[usize::from(hidden)][side].push(TextLine {
                 text: gs.iter().map(|g| g.text.as_str()).collect(),
                 x0,
                 x1,
                 baseline: gs[0].y,
                 font_size: gs[0].size,
                 cells: Vec::new(),
+                turn,
             });
         }
     }
@@ -230,10 +290,16 @@ fn blocks_of(
         if c.over {
             return Err(OpenError::TooLarge(Limit::TextChars));
         }
-        let [shown, hidden] = c.glyphs;
-        let [odd, hidden_odd] = c.odd;
-        let mut blocks = blocks_from(shown, odd);
-        blocks.extend(blocks_from(hidden, hidden_odd));
+        let mut blocks = Vec::new();
+        for (sides, odds) in c.glyphs.into_iter().zip(c.odd) {
+            for (turn, (gs, odd)) in (0u16..).step_by(90).zip(sides.into_iter().zip(odds)) {
+                let mut found = blocks_from(gs, odd);
+                for l in found.iter_mut().flat_map(|b| &mut b.lines) {
+                    l.turn = turn;
+                }
+                blocks.extend(found);
+            }
+        }
         sort_blocks(&mut blocks);
         if blocks.iter().map(|b| b.lines.len()).sum::<usize>() > limits.max_text_lines {
             return Err(OpenError::TooLarge(Limit::TextLines));
@@ -304,12 +370,13 @@ fn blocks_from(mut gs: Vec<G>, odd: Vec<TextLine>) -> Vec<TextBlock> {
     out
 }
 
-/// 上から下・左から右の順。
+/// 向きごとに、その向きで上から下・左から右の順。
 fn sort_blocks(blocks: &mut [TextBlock]) {
     blocks.sort_by(|a, b| {
         let (p, q) = (&a.lines[0], &b.lines[0]);
-        p.baseline
-            .total_cmp(&q.baseline)
+        p.turn
+            .cmp(&q.turn)
+            .then(p.baseline.total_cmp(&q.baseline))
             .then(p.x0.total_cmp(&q.x0))
     });
 }
@@ -341,6 +408,7 @@ fn line_of(f: &[G]) -> TextLine {
         x1: f.iter().map(|g| g.end).fold(f64::NEG_INFINITY, f64::max),
         baseline: f.iter().map(|g| g.y).sum::<f64>() / f.len() as f64,
         font_size: f.iter().map(|g| g.size).fold(0.0, f64::max),
+        turn: 0,
     }
 }
 
@@ -470,6 +538,7 @@ mod tests {
 
     fn line(x0: f64, x1: f64, baseline: f64, font_size: f64) -> TextLine {
         TextLine {
+            turn: 0,
             cells: Vec::new(),
             text: String::new(),
             x0,

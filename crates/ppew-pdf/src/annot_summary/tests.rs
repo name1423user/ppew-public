@@ -11,6 +11,7 @@ fn geom(_: usize) -> PageGeom {
 
 fn line(text: &str, baseline: f64) -> TextLine {
     TextLine {
+        turn: 0,
         text: text.into(),
         x0: 0.0,
         x1: 10.0 * text.chars().count() as f64,

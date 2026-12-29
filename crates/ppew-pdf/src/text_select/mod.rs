@@ -56,6 +56,7 @@ fn caret(lines: &[TextLine], p: [f32; 2]) -> Option<(usize, usize)> {
         return Some((i, lines[i].text.chars().count()));
     }
     let key = |l: &TextLine| {
+        let [x, y] = l.to_line([x, y]);
         (
             away(
                 y,
@@ -69,6 +70,7 @@ fn caret(lines: &[TextLine], p: [f32; 2]) -> Option<(usize, usize)> {
         let (a, b) = (key(a.1), key(b.1));
         a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
     })?;
+    let [x, _] = l.to_line([x, y]);
     let n = cells(l).iter().filter(|c| (c.0 + c.1) / 2.0 < x).count();
     Some((i, n))
 }
@@ -80,19 +82,25 @@ pub fn selected(lines: &[TextLine], sel: &Selection) -> (Vec<[f32; 4]>, String) 
         return (rects, String::new());
     };
     let (a, b) = (a.min(b), a.max(b));
+    // 向きの違う行（横倒しの見出しなど）は混ぜない。
+    let turn = lines[a.0].turn;
     for (i, l) in lines.iter().enumerate().take(b.0 + 1).skip(a.0) {
+        if l.turn != turn {
+            continue;
+        }
         let c = cells(l);
         let from = if i == a.0 { a.1 } else { 0 };
         let to = if i == b.0 { b.1 } else { c.len() };
         if from >= to {
             continue;
         }
-        rects.push([
-            c[from].0 as f32,
-            (l.baseline - 0.8 * l.font_size) as f32,
-            c[to - 1].1 as f32,
-            (l.baseline + 0.2 * l.font_size) as f32,
+        let r = l.display_rect([
+            c[from].0,
+            l.baseline - 0.8 * l.font_size,
+            c[to - 1].1,
+            l.baseline + 0.2 * l.font_size,
         ]);
+        rects.push(r.map(|v| v as f32));
         text.push(
             l.text
                 .chars()
@@ -111,6 +119,7 @@ mod tests {
     fn line(text: &str, x0: f64, baseline: f64) -> TextLine {
         let n = text.chars().count() as f64;
         TextLine {
+            turn: 0,
             text: text.into(),
             x0,
             x1: x0 + 10.0 * n,
