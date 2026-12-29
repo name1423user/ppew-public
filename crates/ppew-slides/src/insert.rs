@@ -169,8 +169,88 @@ pub enum Insert {
         cols: usize,
     },
     Chart(ChartPreset),
+    /// よそから貼ったタブ区切りの文字の表（[`tsv_grid`]）。
+    TextTable(Vec<Vec<String>>),
     /// Sheets でコピーした表（見た目ごと）。
     CopiedTable(Box<ClipTable>),
+}
+
+/// よそから貼った文字を表と見なすのは、2行以上・2列以上で、どの行も列の数が同じとき（Writer と同じ）。
+// shortcut: 引用符で囲んだセル内の改行は読まない（列の数がそろわず、文字として貼る）。要るなら読む。
+pub fn tsv_grid(text: &str) -> Option<Vec<Vec<String>>> {
+    let grid: Vec<Vec<String>> = text
+        .lines()
+        .map(|l| l.split('\t').map(str::to_owned).collect())
+        .collect();
+    let cols = grid.first()?.len();
+    (grid.len() >= 2
+        && cols >= 2
+        && grid.iter().all(|r| r.len() == cols)
+        && ppew_core::clip_table::fits(grid.len(), cols))
+    .then_some(grid)
+}
+
+/// 線つきの表。`grid` があればセルの文字にする。
+fn grid_table(
+    rows: usize,
+    cols: usize,
+    grid: &[Vec<String>],
+    size: (i64, i64),
+    props: &RunProps,
+) -> (&'static str, Rect, ShapeKind) {
+    let width = size.0 * 2 / 3;
+    let col_w = width / cols as i64;
+    let line = Some(Line {
+        dash: Default::default(),
+        color: Color {
+            r: 0x80,
+            g: 0x80,
+            b: 0x80,
+            a: 255,
+        },
+        width: Emu(12_700),
+    });
+    let cell = TableCell {
+        text: body(VerticalAnchor::Top, AutoFit::None, props),
+        fill: None,
+        borders: [line.clone(), line.clone(), line.clone(), line],
+        grid_span: 1,
+        row_span: 1,
+        merged: false,
+        source: None,
+    };
+    let mut table = Table {
+        style: None,
+        first_row: true,
+        band_row: true,
+        column_widths: vec![Emu(col_w); cols],
+        column_sources: vec![None; cols],
+        rows: (0..rows)
+            .map(|_| TableRow {
+                height: Emu(ROW_H),
+                cells: vec![cell.clone(); cols],
+                source: None,
+            })
+            .collect(),
+    };
+    for (row, words) in table.rows.iter_mut().zip(grid) {
+        for (cell, word) in row.cells.iter_mut().zip(words) {
+            let text: String = word.chars().filter(|c| !c.is_control()).collect();
+            if let Some(p) = cell.text.paragraphs.first_mut()
+                && !text.is_empty()
+            {
+                p.runs = vec![Run {
+                    text,
+                    props: props.clone(),
+                }];
+            }
+        }
+    }
+    (
+        "表",
+        centered(size, col_w * cols as i64, ROW_H * rows as i64),
+        ShapeKind::Table(table),
+    )
 }
 
 /// コピーした表をスライドの表にする。戻り値は（表, 幅, 高さ）。Sheets の大きさのままだと発表には
@@ -650,48 +730,16 @@ pub fn insert_op(
                 }),
             )
         }
-        Insert::Table { rows, cols } => {
-            let (rows, cols) = (rows.clamp(1, TABLE_MAX), cols.clamp(1, TABLE_MAX));
-            let width = size.0 * 2 / 3;
-            let col_w = width / cols as i64;
-            let line = Some(Line {
-                dash: Default::default(),
-                color: Color {
-                    r: 0x80,
-                    g: 0x80,
-                    b: 0x80,
-                    a: 255,
-                },
-                width: Emu(12_700),
-            });
-            let cell = TableCell {
-                text: body(VerticalAnchor::Top, AutoFit::None),
-                fill: None,
-                borders: [line.clone(), line.clone(), line.clone(), line],
-                grid_span: 1,
-                row_span: 1,
-                merged: false,
-                source: None,
-            };
-            let table = Table {
-                style: None,
-                first_row: true,
-                band_row: true,
-                column_widths: vec![Emu(col_w); cols],
-                column_sources: vec![None; cols],
-                rows: (0..rows)
-                    .map(|_| TableRow {
-                        height: Emu(ROW_H),
-                        cells: vec![cell.clone(); cols],
-                        source: None,
-                    })
-                    .collect(),
-            };
-            (
-                "表",
-                centered(size, col_w * cols as i64, ROW_H * rows as i64),
-                ShapeKind::Table(table),
-            )
+        Insert::Table { rows, cols } => grid_table(
+            rows.clamp(1, TABLE_MAX),
+            cols.clamp(1, TABLE_MAX),
+            &[],
+            size,
+            &props,
+        ),
+        Insert::TextTable(g) => {
+            let cols = g.iter().map(Vec::len).max().unwrap_or(0).max(1);
+            grid_table(g.len().max(1), cols, &g, size, &props)
         }
         Insert::CopiedTable(t) => {
             let (table, width, height) = copied_table(&t, &props, size);

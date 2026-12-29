@@ -1051,6 +1051,34 @@ fn slides_can_be_copied_cut_and_pasted() {
     assert_eq!(saved.slides[2].shapes.len(), first + 1);
 }
 
+/// よそで写したタブ区切りの文字は表になる（42）。
+#[test]
+fn pasted_tab_separated_text_becomes_a_table() {
+    let mut app = App::new("paste-tsv");
+    app.update(|_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\tb\r\nc\t\r\n".into()))
+    });
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    });
+    let cells = app.doc(|d| {
+        let ShapeKind::Table(t) = &d.slide().unwrap().shapes.last().unwrap().kind else {
+            panic!("表ではない");
+        };
+        t.rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .map(|c| {
+                let runs = c.text.paragraphs.iter().flat_map(|p| &p.runs);
+                runs.map(|r| r.text.clone()).collect::<String>()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cells, ["a", "b", "c", ""]);
+}
+
 /// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。
 #[test]
 fn tab_moves_between_table_cells() {

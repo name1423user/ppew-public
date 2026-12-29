@@ -212,6 +212,10 @@ impl Viewer {
             return;
         }
         if let Some(text) = item.text().filter(|t| !t.is_empty()) {
+            if !editing && let Some(grid) = ins::tsv_grid(&text) {
+                self.insert(Insert::TextTable(grid), cx);
+                return;
+            }
             if !editing {
                 // 文字だけを貼る所が無いので、テキストボックスを足して入れる。
                 self.insert(Insert::Text, cx);
