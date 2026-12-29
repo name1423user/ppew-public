@@ -1,8 +1,12 @@
 //! 紙面に置かれた文字と罫線から表（[`ClipTable`]）を組み立てる（D-216）。PDF が最初の使い手。
 //!
 //! 座標は左上が原点・下向きが正・単位は pt。列の境目は縦の罫線と、字の無い縦の隙間。
-//! 行は字の段で決め、横の罫線がある所は必ず分ける。迷った所は [`Grid::unsure`] に残す。
+//! 行は字の段で決め、横の罫線がある所は必ず分ける。上下を横の罫線で区切られた中の数段は、
+//! 折り返したマスらしければ1行にまとめる。迷った所は [`Grid::unsure`] に残す。
 //! shortcut: 縦の結合は作らない（1段ずつの行になる）。要るときは行も罫線の有無で結合する。
+
+use std::collections::BTreeSet;
+use std::ops::Range;
 
 use crate::clip_table::{ClipCell, ClipTable, fits};
 use crate::model::Align;
@@ -71,6 +75,107 @@ fn chunks<'a>(line: &'a [Glyph], cut: &'a [f32]) -> impl Iterator<Item = &'a [Gl
         let limit = if b.starts { 0.1 } else { 0.8 };
         b.x0 - a.x1 <= limit * a.size.max(b.size) && !cut.iter().any(|&c| mid(a) < c && c < mid(b))
     })
+}
+
+/// `ranges` を重なり（`slack` 以内の隙間も）でまとめた区間。
+fn union(mut ranges: Vec<(f32, f32)>, slack: f32) -> Vec<(f32, f32)> {
+    ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(l) if a <= l.1 + slack => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// 段の高さ。
+fn height(line: &[Glyph]) -> f32 {
+    line.iter().map(|g| g.y).sum::<f32>() / line.len() as f32
+}
+
+/// 段を表の行にまとめる。`row_rules`（表の幅の半分以上ある横の罫線）の間にある数段は、
+/// どの列にも字がある段が1つ以下なら、折り返したマスとみなして1行にする。
+/// 返り値は（段の番号の範囲, 怪しいか）。
+fn group_rows(columns: &[Vec<usize>], ys: &[f32], row_rules: &[f32]) -> Vec<(Range<usize>, bool)> {
+    let band = |y: f32| row_rules.partition_point(|&h| h < y);
+    let bands: Vec<(usize, Range<usize>)> = {
+        let mut out: Vec<(usize, Range<usize>)> = Vec::new();
+        for (i, &y) in ys.iter().enumerate() {
+            match out.last_mut() {
+                Some((b, r)) if *b == band(y) => r.end = i + 1,
+                _ => out.push((band(y), i..i + 1)),
+            }
+        }
+        out
+    };
+    // 行ごとに罫線のある表か。
+    let per_row =
+        bands.len() >= 3 && bands.iter().filter(|b| b.1.len() == 1).count() * 2 > bands.len();
+    let mut rows = Vec::new();
+    for (b, r) in bands {
+        let used: BTreeSet<usize> = columns[r.clone()].iter().flatten().copied().collect();
+        let full = columns[r.clone()]
+            .iter()
+            .filter(|c| used.iter().all(|u| c.contains(u)))
+            .count();
+        let closed = b > 0 && b < row_rules.len() && r.len() > 1;
+        // まとめた行は、空きのある行が続いているだけかもしれないので必ず知らせる。
+        if closed && full <= 1 && used.len() > 1 {
+            rows.push((r, true));
+        } else {
+            rows.extend(r.clone().map(|i| (i..i + 1, closed && per_row)));
+        }
+    }
+    rows
+}
+
+/// 読み違えていそうな行の番号。行が割れていそう・表が2つありそうな所。
+fn odd_rows(rows: &[(Vec<usize>, f32, f32)], rules: &[Rule], size: f32) -> Vec<usize> {
+    let crossed = |horizontal: bool, from: f32, to: f32| {
+        rules
+            .iter()
+            .any(|r| r.horizontal == horizontal && from < r.at && r.at < to)
+    };
+    let mut pitches: Vec<f32> = rows.windows(2).map(|w| w[1].1 - w[0].2).collect();
+    pitches.sort_by(f32::total_cmp);
+    let median = pitches
+        .get(pitches.len().saturating_sub(1) / 2)
+        .copied()
+        .unwrap_or_default();
+    let mut out: Vec<usize> = rows
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| {
+            let (upper, lower) = (&w[0], &w[1]);
+            let pitch = lower.1 - upper.2;
+            let apart = !lower.0.iter().any(|c| upper.0.contains(c));
+            // 傾いた行・折り返したマスは、行の間が詰まるか、字のある列が重ならない。
+            let split = !crossed(true, upper.2, lower.1)
+                && (pitch < 0.9 * size || pitch < 0.75 * median || (apart && pitch < 2.0 * size));
+            // 大きく空いて縦の線も通っていなければ、別の表かもしれない。
+            let gap = pitch > (2.5 * size).max(2.0 * median)
+                && !rules
+                    .iter()
+                    .any(|r| !r.horizontal && r.from <= upper.2 && r.to >= lower.1);
+            split || gap
+        })
+        .map(|(i, _)| i + 1)
+        .collect();
+    // 罫線の枠が離れて2つある（縦に並んだ表・横に並んだ表）。
+    let apart = |horizontal: bool, min: f32| {
+        let ranges = rules
+            .iter()
+            .filter(|r| r.horizontal == horizontal && r.to - r.from >= min)
+            .map(|r| (r.from, r.to))
+            .collect();
+        union(ranges, size).len() > 1
+    };
+    if apart(true, 3.0 * size) || apart(false, size) {
+        out.push(0);
+    }
+    out
 }
 
 /// ほとんどの段で字の無い所を列の境目にする。両端は字の端。
@@ -188,63 +293,125 @@ pub fn build(glyphs: &[Glyph], rules: &[Rule]) -> Option<Grid> {
         borders: [Some((0, 0.75)); 4],
         ..ClipCell::default()
     };
+    let columns: Vec<Vec<usize>> = lines
+        .iter()
+        .map(|l| l.iter().map(|g| col_of((g.x0 + g.x1) / 2.0)).collect())
+        .collect();
+    let ys: Vec<f32> = lines.iter().map(|l| height(l)).collect();
+    let left = cols[0];
+    let right = cols[ncols];
+    let row_rules: Vec<f32> = hs
+        .iter()
+        .copied()
+        .filter(|&h| {
+            let on = rules
+                .iter()
+                .filter(|r| r.horizontal && (r.at - h).abs() <= SNAP)
+                .map(|r| (r.from.max(left), r.to.min(right)))
+                .filter(|r| r.0 < r.1)
+                .collect();
+            union(on, SNAP).iter().map(|r| r.1 - r.0).sum::<f32>() >= 0.5 * (right - left)
+        })
+        .collect();
     let mut rows = Vec::new();
     let mut heights = Vec::new();
     let mut unsure = Vec::new();
-    for (r, line) in lines.iter().enumerate() {
-        let y = line.iter().map(|g| g.y).sum::<f32>() / line.len() as f32;
-        // この段を通っている縦の罫線。字のかたまりはそこで必ず分ける。
-        let walls: Vec<f32> = ruled_cols
-            .iter()
-            .copied()
-            .filter(|&c| ruled(rules, false, c, y))
-            .collect();
+    // 行ごとの（字のある列, 最初の段の高さ, 最後の段の高さ）。
+    let mut shapes = Vec::new();
+    for (r, (group, odd)) in group_rows(&columns, &ys, &row_rules)
+        .into_iter()
+        .enumerate()
+    {
         let mut cells = vec![blank.clone(); ncols];
-        let mut ends: Vec<Option<f32>> = vec![None; ncols];
         // 左のセルにつながる列。
         let mut joined = vec![false; ncols];
-        for c in chunks(line, &walls) {
-            let (first, last) = (c[0], c[c.len() - 1]);
-            let from = col_of(first.x0 + SNAP);
-            let to = col_of(last.x1 - SNAP).max(from);
-            joined[from + 1..=to].fill(true);
-            let mut at = from;
-            while joined[at] {
-                at -= 1;
-            }
-            // 同じマスに離れた2つがあれば、列が足りていないかもしれない。
-            if ends[at].is_some_and(|end| first.x0 - end > 0.8 * first.size) {
-                unsure.push((r, at));
-            }
-            // 罫線の無い表でつないだマスは、隣の字かもしれない。
-            if to > from && ruled_cols.is_empty() {
-                unsure.push((r, at));
-            }
-            for g in c {
-                if ends[at].is_some_and(|end| g.x0 - end > 0.25 * g.size) {
+        for i in group.clone() {
+            let line = &lines[i];
+            // この段を通っている縦の罫線。字のかたまりはそこで必ず分ける。
+            let walls: Vec<f32> = ruled_cols
+                .iter()
+                .copied()
+                .filter(|&c| ruled(rules, false, c, ys[i]))
+                .collect();
+            let mut ends: Vec<Option<f32>> = vec![None; ncols];
+            for c in chunks(line, &walls) {
+                let (first, last) = (c[0], c[c.len() - 1]);
+                let from = col_of(first.x0 + SNAP);
+                let to = col_of(last.x1 - SNAP).max(from);
+                joined[from + 1..=to].fill(true);
+                let mut at = from;
+                while joined[at] {
+                    at -= 1;
+                }
+                // 同じマスに離れた2つがあれば、列が足りていないかもしれない。
+                if ends[at].is_some_and(|end| first.x0 - end > 0.8 * first.size) {
+                    unsure.push((r, at));
+                }
+                // 罫線の無い表でつないだマスは、隣の字かもしれない。
+                if to > from && ruled_cols.is_empty() {
+                    unsure.push((r, at));
+                }
+                // 折り返した続きの段。英数字どうしのときだけ空白を入れる。
+                if ends[at].is_none()
+                    && cells[at]
+                        .text
+                        .ends_with(|c: char| c.is_ascii_alphanumeric())
+                    && first.ch.is_ascii_alphanumeric()
+                {
                     cells[at].text.push(' ');
                 }
-                cells[at].text.push(g.ch);
-                cells[at].size = g.size.clamp(1.0, 400.0);
-                ends[at] = Some(g.x1);
+                for g in c {
+                    if ends[at].is_some_and(|end| g.x0 - end > 0.25 * g.size) {
+                        cells[at].text.push(' ');
+                    }
+                    cells[at].text.push(g.ch);
+                    cells[at].size = g.size.clamp(1.0, 400.0);
+                    ends[at] = Some(g.x1);
+                }
             }
         }
         let mut anchor = 0;
         for i in 1..ncols {
             if joined[i] {
+                let text = std::mem::take(&mut cells[i].text);
+                cells[anchor].text.push_str(&text);
                 cells[anchor].span.0 += 1;
                 cells[i].span = (0, 0);
             } else {
                 anchor = i;
             }
         }
-        for c in &mut cells {
+        for (i, c) in cells.iter_mut().enumerate() {
             if is_number(&c.text) {
                 c.align = Align::Right;
+                // 空白で分かれた数字は、列が1つにつながったのかもしれない。
+                let mut parts = c
+                    .text
+                    .split(' ')
+                    .filter(|p| p.bytes().any(|b| b.is_ascii_digit()));
+                if parts.nth(1).is_some() {
+                    unsure.push((r, i));
+                }
             }
         }
+        if odd {
+            unsure.extend(filled(r, &cells));
+        }
+        shapes.push((
+            (0..ncols).filter(|&i| !cells[i].text.is_empty()).collect(),
+            ys[group.start],
+            ys[group.end - 1],
+        ));
+        let size = lines[group.clone()]
+            .iter()
+            .flatten()
+            .map(|g| g.size)
+            .fold(0.0, f32::max);
+        heights.push((size * 1.4 * group.len() as f32).clamp(1.0, 400.0));
         rows.push(cells);
-        heights.push((line.iter().map(|g| g.size).fold(0.0, f32::max) * 1.4).clamp(1.0, 400.0));
+    }
+    for r in odd_rows(&shapes, rules, size) {
+        unsure.extend(filled(r, &rows[r]));
     }
     unsure.sort_unstable();
     unsure.dedup();
@@ -268,6 +435,15 @@ pub fn build(glyphs: &[Glyph], rules: &[Rule]) -> Option<Grid> {
         },
         unsure,
     })
+}
+
+/// `r` 行目の字のあるマス。
+fn filled(r: usize, cells: &[ClipCell]) -> impl Iterator<Item = (usize, usize)> {
+    cells
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.text.is_empty())
+        .map(move |(i, _)| (r, i))
 }
 
 /// どの段にも字が無い列を消し、幅は隣に足す。
@@ -306,6 +482,9 @@ fn is_number(s: &str) -> bool {
             .all(|c| c.is_ascii_digit() || " ,.-+%△▲()¥$".contains(c))
 }
 
+/// 絵の中の線の太さの上限（画素）。shortcut: 144dpi の 4pt。これより太い罫線は拾えない。
+const IMAGE_LINE_MAX: usize = 8;
+
 /// 白黒の画像（1画素1バイト、左上から行ごと）の長い黒の線を [`Rule`] にする。座標は画素。
 /// `min` より短い線は字の一部とみなす。大きさが合わなければ空。
 pub fn image_rules(width: usize, height: usize, gray: &[u8], min: usize) -> Vec<Rule> {
@@ -319,7 +498,12 @@ pub fn image_rules(width: usize, height: usize, gray: &[u8], min: usize) -> Vec<
         } else {
             (width, height)
         };
+        // 重なって隣り合う走りをまとめた (from, to, 最初の行, 最後の行)。
+        let mut groups: Vec<(usize, usize, usize, usize)> = Vec::new();
+        // まだ伸びるかもしれないまとまりの番号。
+        let mut open: Vec<usize> = Vec::new();
         for at in 0..lines {
+            open.retain(|&g| groups[g].3 + 1 >= at);
             let mut run = 0;
             for i in 0..=len {
                 let dark = i < len
@@ -333,16 +517,36 @@ pub fn image_rules(width: usize, height: usize, gray: &[u8], min: usize) -> Vec<
                     continue;
                 }
                 if run >= min {
-                    out.push(Rule {
-                        horizontal,
-                        at: at as f32,
-                        from: (i - run) as f32,
-                        to: i as f32,
-                    });
+                    let from = i - run;
+                    match open
+                        .iter()
+                        .find(|&&g| from < groups[g].1 && groups[g].0 < i)
+                    {
+                        Some(&g) => {
+                            let g = &mut groups[g];
+                            (g.0, g.1, g.3) = (g.0.min(from), g.1.max(i), at);
+                        }
+                        None => {
+                            open.push(groups.len());
+                            groups.push((from, i, at, at));
+                        }
+                    }
                 }
                 run = 0;
             }
         }
+        out.extend(
+            groups
+                .into_iter()
+                // 太いのは線でなく面（影・塗り）。
+                .filter(|g| g.3 - g.2 < IMAGE_LINE_MAX)
+                .map(|(from, to, first, last)| Rule {
+                    horizontal,
+                    at: (first + last) as f32 / 2.0,
+                    from: from as f32,
+                    to: to as f32,
+                }),
+        );
     }
     out
 }
@@ -545,6 +749,92 @@ mod tests {
         for ok in ["11,264", "0.125", "3.14", "1,234.5%", "A4", "2019", "a,b"] {
             assert!(!odd_number(ok), "{ok}");
         }
+    }
+
+    /// 2列3行の全部に罫線がある表。2行目は1列目が折り返している。
+    fn boxed() -> Vec<Rule> {
+        let mut rules: Vec<Rule> = [0.0, 100.0, 200.0]
+            .map(|x| rule(false, x, 0.0, 70.0))
+            .to_vec();
+        rules.extend([0.0, 20.0, 50.0, 70.0].map(|y| rule(true, y, 0.0, 200.0)));
+        rules
+    }
+
+    #[test]
+    fn table_grid_keeps_a_wrapped_cell_in_one_row_and_warns() {
+        // 折り返さないマスは上ぞろえと中央ぞろえ。
+        for y in [28.0, 34.0] {
+            let g = [
+                word(2.0, 10.0, "a"),
+                word(102.0, 10.0, "1"),
+                word(2.0, 28.0, "long"),
+                word(2.0, 40.0, "name"),
+                word(102.0, y, "2"),
+                word(2.0, 60.0, "c"),
+                word(102.0, 60.0, "3"),
+            ]
+            .concat();
+            let got = build(&g, &boxed()).unwrap();
+            assert_eq!(got.tsv(), "a\t1\nlong name\t2\nc\t3");
+            assert_eq!(got.unsure, [(1, 0), (1, 1)]);
+        }
+    }
+
+    #[test]
+    fn table_grid_keeps_rows_without_inner_lines() {
+        // 見出しの下だけに線がある表は、段がそのまま行。注意は出さない。
+        let rules = [0.0, 20.0, 80.0].map(|y| rule(true, y, 0.0, 130.0));
+        let mut g = [word(0.0, 10.0, "name"), word(100.0, 10.0, "price")].concat();
+        for y in [30.0, 44.0, 58.0] {
+            g.extend([word(0.0, y, "tea"), word(100.0, y, "100")].concat());
+        }
+        let got = build(&g, &rules).unwrap();
+        assert_eq!(got.table.rows.len(), 4);
+        assert!(got.unsure.is_empty());
+    }
+
+    #[test]
+    fn table_grid_warns_about_split_rows_two_tables_and_joined_numbers() {
+        let row = |y: f32| [word(0.0, y, "ab"), word(100.0, y, "cd")].concat();
+        // 傾いた行は、行の間が詰まって出る。
+        let g = [
+            row(10.0),
+            word(0.0, 24.0, "ef"),
+            word(100.0, 30.0, "gh"),
+            row(44.0),
+        ]
+        .concat();
+        assert!(build(&g, &[]).unwrap().unsure.contains(&(2, 1)));
+        // 大きく空いた下は別の表かもしれない。
+        let g = [row(10.0), row(24.0), row(90.0), row(104.0)].concat();
+        assert_eq!(build(&g, &[]).unwrap().unsure, [(2, 0), (2, 1)]);
+        // 横に離れた2つの枠。
+        let rules = [rule(true, 0.0, 0.0, 60.0), rule(true, 0.0, 90.0, 160.0)];
+        assert!(!build(&row(10.0), &rules).unwrap().unsure.is_empty());
+        // 隙間が狭くて列が分かれなかった数字。
+        let g = [
+            row(10.0),
+            [
+                word(0.0, 24.0, "12"),
+                word(14.0, 24.0, "34"),
+                word(100.0, 24.0, "5"),
+            ]
+            .concat(),
+        ]
+        .concat();
+        assert_eq!(build(&g, &[]).unwrap().unsure, [(1, 0)]);
+    }
+
+    #[test]
+    fn table_grid_ignores_dark_areas_in_an_image() {
+        let (w, h) = (100, 60);
+        let mut gray = vec![255u8; w * h];
+        gray[..w * 20].fill(0);
+        for y in [40, 41, 42] {
+            gray[y * w..(y + 1) * w].fill(0);
+        }
+        let rules = image_rules(w, h, &gray, 80);
+        assert_eq!(rules, [rule(true, 41.0, 0.0, 100.0)]);
     }
 
     #[test]

@@ -21,8 +21,8 @@ use ppew_ui::{icon, side};
 use ppew_pdfcore::text_edit::RESIDUE_NOTICE;
 
 use super::{
-    Applied, BUSY_TEXT, DONE_TEXT, NO_PATH_TEXT, NO_TEXT_HINT, OVERFLOW_TEXT, PICK_HINT,
-    SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, done_text, open_block, step_size,
+    Applied, BUSY_TEXT, COLLIDE_TEXT, DONE_TEXT, NO_PATH_TEXT, NO_TEXT_HINT, OVERFLOW_TEXT,
+    PICK_HINT, SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, done_text, open_block, step_size,
 };
 use crate::page_list::{SIGNED_DETAIL, commit};
 use crate::{Field, PdfApp, State, annotate_ui, page_view, view_mode};
@@ -242,6 +242,11 @@ impl PdfApp {
         let (page, block, data) = (e.page, e.block.clone(), Arc::clone(&e.data));
         let (style, font) = (e.style, e.font);
         let text = e.input.committed();
+        let overflow = if block.lines.len() == 1 {
+            COLLIDE_TEXT
+        } else {
+            OVERFLOW_TEXT
+        };
         // 全体の書き換えは、前に控えを取っていても毎回取る。
         let backup = true;
         self.saving = true;
@@ -278,7 +283,7 @@ impl PdfApp {
                         app.annot.status = None;
                         match other {
                             Err(t) => app.error = Some(t),
-                            Ok(Err(Applied::Overflow)) => app.text.notice = Some(OVERFLOW_TEXT),
+                            Ok(Err(Applied::Overflow)) => app.text.notice = Some(overflow),
                             _ => app.text_close(),
                         }
                         cx.notify();
@@ -515,13 +520,7 @@ impl PdfApp {
             .child(field)
             .child(side::row("大きさ", sizes))
             .child(side::row("太字", bold_button))
-            .map(|d| {
-                if single {
-                    d.child(screen::note("1行ずつの編集になる部分は、揃えを変えられません"))
-                } else {
-                    d.child(side::row("揃え", aligns))
-                }
-            })
+            .child(side::row("揃え", aligns))
             .child(side::row("色", colors.flex_wrap()))
             .child(fonts)
             .when(bold && matches!(e.font, FontChoice::System(_)), |d| {

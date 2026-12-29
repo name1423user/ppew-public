@@ -75,8 +75,8 @@ use viewer::{Job, Viewer};
 const COPY_BLOCKED: &str = "この PDF は文字のコピーが許可されていません";
 const TABLE_COPIED: &str = "表をコピーしました";
 const TABLE_UNSURE: &str =
-    "表をコピーしました。読み違いかもしれないマスがあります。貼った先で確かめてください";
-const NOT_TABLE: &str = "選んだ所を表にできません。2列以上ある所を選んでください";
+    "表をコピーしました。行や列がずれているかもしれません。貼った先で確かめてください";
+const NOT_TABLE: &str = "選んだ所を表にできません。罫線か隙間で2列以上に分かれる所を選んでください";
 const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
 
 enum State {
@@ -1387,7 +1387,7 @@ impl PdfApp {
                     return true;
                 }
                 "escape" => {
-                    self.annot_text_done(false, cx);
+                    self.annot_text_done(true, cx);
                     return true;
                 }
                 _ => {}
@@ -2234,8 +2234,14 @@ impl PdfApp {
         if self.sign_placing() {
             return self.sign_up(cx);
         }
-        if let Some(s) = &mut self.select {
-            s.dragging = false;
+        let dragged = self
+            .select
+            .as_mut()
+            .is_some_and(|s| std::mem::replace(&mut s.dragging, false));
+        // 引いて文字を選んだら、押した所のマーカーの選びは外す（Delete が注釈に届かないように）。
+        if dragged && self.selection().is_some_and(|s| !s.2.is_empty()) {
+            self.annot.selected = None;
+            cx.notify();
         }
         let State::Ready(v) = &self.state else {
             return;
@@ -2371,7 +2377,7 @@ impl PdfApp {
                             .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(true, cx))),
                     )
                     .child(
-                        button::normal("annot-text-cancel", "やめる（Esc）", APP)
+                        button::normal("annot-text-cancel", "やめる", APP)
                             .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(false, cx))),
                     ),
             );
