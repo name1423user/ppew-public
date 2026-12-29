@@ -504,6 +504,10 @@ impl Viewer {
         let (Some(old_at), Some(_)) = (v.selected.and_then(|i| v.items.get(i)), &v.shown) else {
             return;
         };
+        if autosave::locked(&doc.path) {
+            v.message = Some(autosave::MSG_READONLY.into());
+            return;
+        }
         if let Err(why) = doc.autosave.manual_allowed() {
             v.message = Some(why.to_string());
             return;
@@ -883,6 +887,9 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, Str
     let in_backups = autosave::backup_dir().is_some_and(|d| to.parent() == Some(d.as_path()));
     if files::same_file(current, &to) || in_backups {
         return Err(SAME_PATH.into());
+    }
+    if autosave::locked(&to) {
+        return Err(autosave::MSG_READONLY.into());
     }
     let bytes = files::unpack(from)
         .and_then(|()| std::fs::read(from))

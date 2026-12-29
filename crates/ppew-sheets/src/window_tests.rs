@@ -1370,6 +1370,30 @@ fn autosave_resumes_after_save_as_when_the_backup_had_failed() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// 読み取り専用のファイルは ⌘S でも上書きしない（開いた後に印が付いても）。
+#[test]
+fn save_key_refuses_a_read_only_file() {
+    let (mut w, dir, path) = open_with_backups("locked");
+    let mut perm = std::fs::metadata(&path).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&path, perm).unwrap();
+    let state = || {
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        (std::fs::read(&path).unwrap(), modified)
+    };
+    let before = state();
+    type_in_a1(&mut w, "43");
+    w.keys("secondary-s");
+    w.settle();
+    assert!(before == state());
+    let why = book(&w, |b| {
+        let f = b.file.as_ref().unwrap();
+        f.autosave.not_saved().map(str::to_string)
+    });
+    assert_eq!(why.as_deref(), Some(crate::autosave::MSG_READONLY));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// 別名保存は拡張子を後ろに足し、選んだ名前と違う書き先が既にあれば上書きしない。
 #[test]
 fn save_as_never_overwrites_a_file_that_was_not_chosen() {

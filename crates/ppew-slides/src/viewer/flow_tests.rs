@@ -8,6 +8,7 @@ use ppew_core::edit::{ShapeAddr, TextTarget, text_body};
 use ppew_core::model::{Rect, Run, ShapeKind};
 use ppew_slides::canvas::paint::{MARGIN, slide_rect};
 use ppew_slides::insert::{ChartPreset, ShapePreset};
+use ppew_slides::inspector::TableAction;
 use ppew_slides::slide_ops::MenuItem;
 
 use super::screen::Menu;
@@ -1058,6 +1059,92 @@ fn tab_moves_between_table_cells() {
     });
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2], "d");
+}
+
+/// 表を1回押したマスが行・列の削除の対象。Shift+クリックで範囲。1マスだけなら Delete は表ごと消す。
+#[test]
+fn a_single_press_picks_the_table_cell() {
+    let mut app = App::new("cell-press");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 4, cols: 4 }, cx));
+    for (i, s) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        if i > 0 {
+            app.keys("tab tab tab tab");
+        }
+        app.typ(s);
+    }
+    app.keys("escape escape");
+    let table = app.shapes() - 1;
+    let column = |app: &App| {
+        app.doc(|d| {
+            let ShapeKind::Table(t) = &d.slide().unwrap().shapes[table].kind else {
+                panic!("表ではない");
+            };
+            let text = |r: &ppew_core::model::TableRow| {
+                let runs = r.cells[0].text.paragraphs.iter().flat_map(|p| &p.runs);
+                runs.map(|r| r.text.clone()).collect::<String>()
+            };
+            (
+                t.rows.iter().map(text).collect::<String>(),
+                t.column_widths.len(),
+            )
+        })
+    };
+    let second = app.inside(table, 0.1, 0.375);
+    app.press_at(second);
+    assert!(
+        app.doc(|d| super::panel::table_range_rect(d).is_some()),
+        "枠が出る"
+    );
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
+    assert_eq!(column(&app), ("acd".into(), 4));
+
+    let second = app.inside(table, 0.375, 0.5);
+    app.press_at(second);
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteColumns, cx));
+    assert_eq!(column(&app), ("acd".into(), 3));
+
+    let (first, last) = (app.inside(table, 0.1, 0.1), app.inside(table, 0.1, 0.5));
+    app.press_at(first);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    app.cx.simulate_mouse_down(last, MouseButton::Left, shift);
+    app.cx.simulate_mouse_up(last, MouseButton::Left, shift);
+    app.settle();
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
+    assert_eq!(column(&app), ("d".into(), 3));
+
+    let shapes = app.shapes();
+    let only = app.inside(table, 0.1, 0.5);
+    app.press_at(only);
+    app.keys("delete");
+    assert_eq!(app.shapes(), shapes - 1);
+}
+
+/// 読み取り専用のファイルは ⌘S でも上書きしない（開いた後に印が付いても）。
+#[test]
+fn save_key_refuses_a_read_only_file() {
+    let mut app = App::edited("locked");
+    let mut perm = std::fs::metadata(&app.path).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&app.path, perm).unwrap();
+    let before = (
+        std::fs::read(&app.path).unwrap(),
+        std::fs::metadata(&app.path).unwrap().modified().unwrap(),
+    );
+    app.keys("secondary-s");
+    app.settle();
+    let after = (
+        std::fs::read(&app.path).unwrap(),
+        std::fs::metadata(&app.path).unwrap().modified().unwrap(),
+    );
+    assert!(before == after);
+    assert_eq!(
+        app.read(|v| v.notice.as_ref().map(|n| n.0.to_string())),
+        Some(ppew_slides::autosave::MSG_READONLY.to_string())
+    );
+    app.update(|v, _, _| assert!(v.save_blocking().is_err()));
 }
 
 /// スライド一覧で選んだ後の Delete はそのスライドを消す。中央を押した後は消さない。

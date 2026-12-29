@@ -372,6 +372,12 @@ impl Viewer {
                 .background_executor()
                 .spawn(async move {
                     let (pkg, links, base, pres) = job;
+                    if au::locked(&target) {
+                        return Err(au::Failure {
+                            message: au::MSG_READONLY.into(),
+                            stop: false,
+                        });
+                    }
                     // 選んだ先に別のファイルがあれば、控えを取れた時だけ書く。
                     if target.exists() && !au::make_backup(&target) {
                         return Err(au::Failure {
