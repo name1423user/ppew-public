@@ -1065,6 +1065,7 @@ mod tests {
                         replaced: 1,
                         truncated: false,
                         sheet_id: 1,
+                        newline: "\r\n",
                     });
                 }
                 let failed = failed.map(|j| j.run().is_err());

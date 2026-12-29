@@ -234,6 +234,7 @@ mod csv_tests {
             replaced: 0,
             truncated: false,
             sheet_id: 1,
+            newline: "\r\n",
         };
         assert_eq!(
             String::from_utf8(save_csv(&wb, &info)).expect("utf8"),
@@ -288,7 +289,7 @@ mod csv_tests {
     fn formula_saves_result_and_warning_text() {
         let (mut wb, info) = open(b"1,2\n");
         wb.set_input(0, 1, 3, "=A1+B1").expect("入力");
-        assert_eq!(save_csv(&wb, &info), b"1,2,3\r\n");
+        assert_eq!(save_csv(&wb, &info), b"1,2,3\n");
         assert_eq!(
             csv_save_warning(&wb).as_deref(),
             Some("書式や追加したシートは保存されません")
@@ -347,7 +348,8 @@ mod csv_tests {
                     delimiter: b',',
                     replaced: 0,
                     truncated: false,
-                    sheet_id: 1
+                    sheet_id: 1,
+                    newline: "\r\n",
                 }
             );
             assert!(wb.warnings().is_empty());
@@ -377,7 +379,8 @@ mod csv_tests {
                 delimiter: b',',
                 replaced: 2,
                 truncated: false,
-                sheet_id: 1
+                sheet_id: 1,
+                newline: "\r\n",
             }
         );
         assert_eq!(wb.value(0, 3, 1), t("x\u{FFFD}\u{FFFD}y"));
@@ -423,6 +426,22 @@ mod csv_tests {
         assert_eq!(
             MSG_CSV_REPLACED,
             "読めない文字を置き換えて開いた CSV には上書きしません（元の文字が失われます）。別名で保存してください"
+        );
+    }
+}
+
+#[test]
+fn csv_keeps_the_line_ending() {
+    for nl in ["\n", "\r\n", "\r"] {
+        let text = ["a,b", "", "\"x\ny\",c", ""].join(nl);
+        let (mut wb, info) =
+            ppew_sml::open_csv_bytes(text.as_bytes(), &ppew_sml::CsvOptions::default()).unwrap();
+        wb.set_input(0, 1, 1, "z").unwrap();
+        let out = ppew_sml::save_csv(&wb, &info);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            text.replacen('a', "z", 1),
+            "{nl:?}"
         );
     }
 }

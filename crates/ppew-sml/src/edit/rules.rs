@@ -98,6 +98,8 @@ fn dv_formulas(v: &mut Validation) -> Vec<&mut String> {
 
 /// 規則1つと、その範囲。
 type Ruled<T> = (Vec<CellRange>, T);
+/// 運んだ後の規則（番号は元の一覧の何番目。新しい規則は `None`）。
+type Carried<T> = Vec<(Option<usize>, Ruled<T>)>;
 
 impl Workbook {
     /// 基準が `from` の数式を、基準 `to` の書き方にする。
@@ -138,7 +140,7 @@ impl Workbook {
         dst: &[Ruled<T>],
         formulas: fn(&mut T) -> Vec<&mut String>,
         m: &Move,
-    ) -> Result<Vec<(Option<usize>, Ruled<T>)>, String> {
+    ) -> Result<Carried<T>, String> {
         let keep = || {
             dst.iter()
                 .cloned()
