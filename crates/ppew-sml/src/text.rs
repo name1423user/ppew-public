@@ -20,6 +20,40 @@ pub fn xml_text(s: &str) -> Cow<'_, str> {
     )
 }
 
+/// `_xHHHH_` の形の始まり（Excel と読み込みが1文字に読み替える）の `_` の次の位置。
+fn escape_splits(s: &str) -> impl Iterator<Item = usize> + '_ {
+    s.as_bytes().windows(7).enumerate().filter_map(|(i, w)| {
+        (w[0] == b'_' && w[1] == b'x' && w[6] == b'_' && w[2..6].iter().all(u8::is_ascii_hexdigit))
+            .then_some(i + 1)
+    })
+}
+
+/// `<v>` の文字列。打った `_x0041_` が「A」に読み替わらないように `_` を `_x005F_` にする。
+pub(crate) fn x_string(s: &str) -> Cow<'_, str> {
+    if escape_splits(s).next().is_none() {
+        return Cow::Borrowed(s);
+    }
+    let (mut out, mut from) = (String::new(), 0);
+    for at in escape_splits(s) {
+        out.push_str(&s[from..at]);
+        out.push_str("x005F_");
+        from = at;
+    }
+    out.push_str(&s[from..]);
+    Cow::Owned(out)
+}
+
+/// インライン文字列の中の切れ目。`<t>` は `_x005F_` を戻さない読み手（IronCalc）があるので、
+/// `_x0041_` の形は `_` の後で区切って別の run にする（Excel も run ごとに読むので読み替えない）。
+pub(crate) fn inline_runs(s: &str) -> Vec<&str> {
+    let mut from = 0;
+    let mut out: Vec<&str> = escape_splits(s)
+        .map(|at| &s[std::mem::replace(&mut from, at)..at])
+        .collect();
+    out.push(&s[from..]);
+    out
+}
+
 fn clean(s: &mut String) {
     if let Cow::Owned(t) = xml_text(s) {
         *s = t;

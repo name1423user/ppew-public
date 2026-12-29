@@ -37,6 +37,7 @@ mod struct_pivot;
 mod struct_save;
 mod style;
 mod style_save;
+mod table_names;
 mod text;
 mod untouched;
 mod view_save;
@@ -129,7 +130,7 @@ pub const MSG_ENCRYPTED: &str = "パスワード付きのファイルにはま�
 pub struct CalcPanicked;
 
 /// [`on_calc_stack`] のスタックの大きさ。数式の木の深さは `SmlLimits::max_formula_ops` で抑えるが、
-/// 上限ちょうどの数式は debug で約 7MB を使う（Windows の主スレッドは 1MB、macOS は 8MB）。
+/// 上限ちょうどの数式は debug で約 27MB を使う（Windows の主スレッドは 1MB、macOS は 8MB）。
 pub const CALC_STACK_BYTES: usize = 64 << 20;
 
 /// `f` を [`CALC_STACK_BYTES`] のスタックのスレッドで走らせて終わるのを待つ。IronCalc は数式の木を
@@ -1188,5 +1189,61 @@ mod japanese_name_tests {
         assert_eq!(again.cell_input(0, 2, 1), "=税率*100");
         again.set_input(0, 1, 1, "0.2").unwrap();
         assert_eq!(again.value(0, 2, 1), Value::Number(20.0));
+    }
+}
+
+#[cfg(test)]
+mod x_string_tests {
+    #[test]
+    fn text_that_looks_like_an_escape_survives_save() {
+        let mut wb = crate::new_workbook().unwrap();
+        wb.set_input(0, 1, 1, "x").unwrap();
+        let base = crate::save_xlsx_new(&wb).unwrap();
+        let mut w = crate::open_bytes(&base).unwrap();
+        let typed = ["_x0041_", "a_x0041_x0042_b", "=\"_x0041_\""];
+        for (i, t) in typed.iter().enumerate() {
+            w.set_input(0, 1, i as i32 + 2, t).unwrap();
+        }
+        for out in [
+            crate::save_xlsx_preserving(&base, &w).unwrap(),
+            crate::save_xlsx_new(&w).unwrap(),
+        ] {
+            let back = crate::open_bytes(&out).unwrap();
+            for (i, t) in typed.iter().enumerate() {
+                assert_eq!(back.cell_input(0, 1, i as i32 + 2), *t);
+            }
+            assert_eq!(back.cell_text(0, 1, 4), "_x0041_");
+        }
+    }
+}
+
+#[cfg(test)]
+mod circ_save_tests {
+    #[test]
+    fn circular_values_are_not_written_as_an_unknown_error() {
+        let parts = |b: &[u8]| {
+            let pkg = ppew_core::package::open_package_bytes(
+                b.to_vec(),
+                &ppew_core::package::Limits::default(),
+            )
+            .unwrap();
+            String::from_utf8(pkg.read_part("/xl/worksheets/sheet1.xml").unwrap()).unwrap()
+        };
+        let mut wb = crate::new_workbook().unwrap();
+        wb.set_input(0, 1, 1, "x").unwrap();
+        let base = crate::save_xlsx_new(&wb).unwrap();
+        let mut w = crate::open_bytes(&base).unwrap();
+        w.set_input(0, 2, 1, "=B2").unwrap();
+        w.set_input(0, 2, 2, "=A2").unwrap();
+        for out in [
+            crate::save_xlsx_preserving(&base, &w).unwrap(),
+            crate::save_xlsx_new(&w).unwrap(),
+        ] {
+            let xml = parts(&out);
+            assert!(!xml.contains("#CIRC!") && !xml.contains("t=\"e\""), "{xml}");
+            // 開き直しても循環と分かる
+            let back = crate::open_bytes(&out).unwrap();
+            assert_eq!(back.circular_cells().len(), 2);
+        }
     }
 }

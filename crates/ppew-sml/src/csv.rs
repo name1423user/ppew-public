@@ -80,6 +80,29 @@ pub struct CsvSaveInfo {
     pub truncated: bool,
     /// CSV を読み込んだシート。後から前にシート（ピボットなど）が入っても、ここを書く。
     pub sheet_id: u32,
+    /// 行の区切り（元のファイルの最初の改行。`\r\n`・`\n`・`\r`）。
+    pub newline: &'static str,
+}
+
+/// `"` の外の最初の改行。改行が無ければ CRLF。
+fn newline_of(text: &str) -> &'static str {
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\n' if !quoted => return "\n",
+            '\r' if !quoted => {
+                return if chars.peek() == Some(&'\n') {
+                    "\r\n"
+                } else {
+                    "\r"
+                };
+            }
+            _ => {}
+        }
+    }
+    "\r\n"
 }
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -382,6 +405,7 @@ fn open_csv_inner(
             replaced,
             truncated: truncated || truncated_cell,
             sheet_id,
+            newline: newline_of(&text),
         },
     ))
 }
@@ -411,14 +435,15 @@ fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveErro
     let ws = &sheets[sheet];
     let sheet = sheet as u32;
     let (rows, _) = wb.sheet_dims(sheet);
-    let writer = |buf: Vec<u8>| {
+    let writer = || {
         csv::WriterBuilder::new()
             .delimiter(info.delimiter)
+            // 1行ずつ CRLF で書いてから元の改行に差し替える（`\r`・`\n` を含む字が必ず引用される）
             .terminator(csv::Terminator::CRLF)
             .flexible(true)
-            .from_writer(buf)
+            .from_writer(Vec::new())
     };
-    let mut w = writer(Vec::new());
+    let mut out = Vec::new();
     // 数値だけは表示の丸めを避けて全桁で書く。日付・時刻は見た目どおり（シリアル値を書かない）。
     // 文字・TRUE / FALSE・エラーは cell_text と同じ
     let field = |r, c| match wb.value(sheet, r, c) {
@@ -440,16 +465,17 @@ fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveErro
             .unwrap_or(0);
         // 空の行は空のまま書く（csv は `""` と書くので、直接足す）。
         if last == 0 {
-            let mut buf = w.into_inner().map_err(|_| FAIL)?;
-            buf.extend_from_slice(b"\r\n");
-            w = writer(buf);
+            out.extend_from_slice(info.newline.as_bytes());
             continue;
         }
+        let mut w = writer();
         w.write_record((1..=last).map(|c| field(r, c)))
             .map_err(|_| FAIL)?;
+        let line = w.into_inner().map_err(|_| FAIL)?;
+        out.extend_from_slice(line.strip_suffix(b"\r\n").unwrap_or(&line));
+        out.extend_from_slice(info.newline.as_bytes());
     }
-    let bytes = w.into_inner().map_err(|_| FAIL)?;
-    String::from_utf8(bytes).map_err(|_| FAIL)
+    String::from_utf8(out).map_err(|_| FAIL)
 }
 
 /// 上書き保存のバイト列（元の文字コード・区切り）。[`check_csv_overwrite`] で断るもの、元の文字コードに
@@ -662,7 +688,7 @@ mod tests {
             assert_eq!(wb.cell_text(0, 7, 1), "b", "{nl:?}");
             assert_eq!(
                 String::from_utf8(save_csv_checked(&wb, &info).unwrap()).unwrap(),
-                "\r\na\r\n\r\n\r\n\"x\n\ny\"\r\n\r\nb\r\n",
+                text,
                 "{nl:?}"
             );
         }
