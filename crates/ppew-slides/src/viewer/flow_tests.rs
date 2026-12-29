@@ -1097,6 +1097,16 @@ fn a_single_press_picks_the_table_cell() {
     );
     app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
     assert_eq!(column(&app), ("acd".into(), 4));
+    // 押し直さず続けて削除: 同じ位置の次の行。末尾まで来たら最後の行に収まる。
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
+    assert_eq!(column(&app), ("ad".into(), 4));
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
+    assert_eq!(column(&app), ("a".into(), 4));
+    assert!(
+        app.doc(|d| super::panel::table_range_rect(d).is_some()),
+        "枠が残る"
+    );
+    app.keys("secondary-z secondary-z");
 
     let second = app.inside(table, 0.375, 0.5);
     app.press_at(second);
