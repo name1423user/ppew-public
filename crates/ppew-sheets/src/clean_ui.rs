@@ -195,6 +195,11 @@ impl Book {
         let found = doc
             .read(|wb, _| wb.clean_scan(sheet as u32, range))
             .and_then(|r| r);
+        // 絞り込みで隠れた行は直さない・消さない
+        let found = found.map(|mut v| {
+            v.retain(|c| !self.is_filtered(sheet as u32, c.row));
+            v
+        });
         let (items, error) = match found {
             Ok(v) => (
                 v.into_iter()

@@ -77,6 +77,30 @@ impl Workbook {
         }
     }
 
+    /// シートに中身があるか（値・式・書式・図形・画像・グラフ・コメント・入力規則など）。
+    /// 削除の前に確かめる画面向け。
+    pub fn sheet_has_content(&self, sheet: u32) -> bool {
+        let Some(ws) = self.model.workbook.worksheets.get(sheet as usize) else {
+            return false;
+        };
+        // 読んだファイルの部品（テキストボックスなど）。複製は元の部品を持つ
+        let mut id = ws.sheet_id;
+        loop {
+            if self.history.extras.contains_key(&id) {
+                return true;
+            }
+            match self.duplicated_from(id) {
+                Some(from) if self.history.dup_objects.contains(&id) => id = from,
+                _ => break,
+            }
+        }
+        self.sheet_dims(sheet) != (0, 0)
+            || !self.chart_anchors(sheet).is_empty()
+            || !self.pivots(sheet).is_empty()
+            || !ws.comments.is_empty()
+            || !self.duplicate_losses(sheet).is_empty()
+    }
+
     /// シート `sheet` を複製しても写らないもの（画面に出す名前）。
     pub fn duplicate_losses(&self, sheet: u32) -> Vec<&'static str> {
         let i = sheet as usize;
@@ -220,5 +244,26 @@ impl Workbook {
         {
             *slot = p;
         }
+    }
+}
+
+#[cfg(test)]
+mod content_tests {
+    #[test]
+    fn sheet_has_content_counts_objects_without_cells() {
+        let mut wb = crate::new_workbook().unwrap();
+        assert!(!wb.sheet_has_content(0));
+        assert!(!wb.sheet_has_content(9));
+        let id = wb.model.workbook.worksheets[0].sheet_id;
+        // セルは空で、読んだファイルに図形（テキストボックス）だけがあるシート
+        wb.history
+            .extras
+            .entry(id)
+            .or_default()
+            .insert("図形・画像・グラフ");
+        assert!(wb.sheet_has_content(0));
+        // その複製も部品を持つ
+        wb.apply(crate::Edit::DuplicateSheet { sheet: 0 }).unwrap();
+        assert!(wb.sheet_has_content(1));
     }
 }
