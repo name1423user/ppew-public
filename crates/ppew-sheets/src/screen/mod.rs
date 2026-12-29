@@ -563,12 +563,20 @@ impl SheetsApp {
 
         // シートタブ（名前の変更・ドラッグで並べ替え）・シートの追加と削除・合計。
         let mut tabs = div()
+            .id("sheet-tabs")
             .flex()
             .items_center()
             .gap_1()
             .px_1()
             .min_w_0()
-            .overflow_hidden();
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll);
+        // 表示中のシートが変わったら、そのタブが見えるまで送る
+        if self.tab_shown.replace(b.active) != b.active
+            && let Some(at) = b.tabs().position(|t| t.2)
+        {
+            self.tab_scroll.scroll_to_item(at);
+        }
         let renaming = b.renaming_tab();
         let editable = b.can_edit_sheets();
         for (i, name, active, color) in b.tabs() {
@@ -641,11 +649,34 @@ impl SheetsApp {
                 }
             };
         // 追加・削除はタブが多くて隠れても押せるよう、タブの外に置く（閲覧モードは出さない）。
+        // タブが多いと隠れるので、前後のシートへ送るボタンを手前に置く
+        let step = |id: &'static str, name: &'static str, label: &'static str, back: bool| {
+            let el = panel::named_button(id, name, label).flex_none();
+            if b.next_sheet(back).is_some() {
+                el.on_click(cx.listener(move |v, _, _, cx| {
+                    v.book_op(
+                        |b| {
+                            b.step_sheet(back);
+                        },
+                        cx,
+                    )
+                }))
+            } else {
+                disabled(el)
+            }
+        };
+        let steps = (b.tabs().count() > 1).then(|| {
+            [
+                step("sheet-prev", "前のシート", "‹", true),
+                step("sheet-next", "次のシート", "›", false),
+            ]
+        });
         let tabs = div()
             .flex()
             .items_center()
             .gap_1()
             .min_w_0()
+            .children(steps.into_iter().flatten())
             .child(tabs)
             .when(!reader, |d| {
                 d.child(sheet_button("sheet-add", "＋", editable, Book::add_sheet).flex_none())

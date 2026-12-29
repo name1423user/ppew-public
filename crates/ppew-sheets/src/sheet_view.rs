@@ -528,6 +528,20 @@ impl Book {
     /// シートを切り替える（範囲外は何もしない）。編集中なら先に確定し、確定できなければ切り替えない。
     /// 切り替えたら true。
     /// 数式の参照を選べる状態なら、確定せずに切り替える（別のシートの参照を選ぶ。Excel と同じ）。
+    /// 前（`back`）・次の見えるシートの番号。端なら None。
+    pub fn next_sheet(&self, back: bool) -> Option<usize> {
+        let shown = |&i: &usize| sheet_tabs::is_shown(&self.hidden, i);
+        if back {
+            (0..self.active).rev().find(shown)
+        } else {
+            (self.active + 1..self.sheets.len()).find(shown)
+        }
+    }
+
+    pub fn step_sheet(&mut self, back: bool) -> bool {
+        self.next_sheet(back).is_some_and(|i| self.switch(i))
+    }
+
     pub fn switch(&mut self, i: usize) -> bool {
         if i >= self.sheets.len() {
             return false;
@@ -1351,6 +1365,9 @@ impl Book {
             CellKey::FillRight => {
                 self.fill_copy(false);
             }
+            CellKey::Sheet { back } => {
+                self.step_sheet(back);
+            }
             // クリップボードを読み書きするので Book::clip_key で扱う。
             CellKey::Copy { .. } | CellKey::Paste | CellKey::Ignore => {}
         }
@@ -1905,6 +1922,10 @@ pub enum CellKey {
     FillDown,
     /// ⌘R: 右へコピー。
     FillRight,
+    /// ⌘/Ctrl+PageUp・PageDown: 前・次のシート。
+    Sheet {
+        back: bool,
+    },
 }
 
 /// キー → 操作。None は表で扱わない（文字は入力の経路へ流す）。
@@ -1924,6 +1945,9 @@ pub fn cell_key(
         let extend = shift;
         let jump = |dr, dc| Some(CellKey::Jump { dr, dc, extend });
         return match key {
+            "pageup" | "pagedown" => Some(CellKey::Sheet {
+                back: key == "pageup",
+            }),
             "z" | "y" if editing.is_some() => Some(CellKey::Ignore),
             // 編集中の ⌘C・⌘X・⌘V は範囲ではなく入力の文字の話なので、表では扱わない。
             _ if editing.is_some() => None,
@@ -3021,6 +3045,14 @@ mod tests {
         b.type_text(None, "z");
         press(&mut b, "up", false);
         assert_eq!((b.state.sel, b.src().value(3, 1).as_str()), ((2, 1), "z"));
+    }
+
+    #[test]
+    fn ctrl_page_keys_step_through_sheets() {
+        use CellKey::Sheet;
+        let k = |key| cell_key(key, false, true, None, false);
+        assert_eq!(k("pagedown"), Some(Sheet { back: false }));
+        assert_eq!(k("pageup"), Some(Sheet { back: true }));
     }
 
     #[test]

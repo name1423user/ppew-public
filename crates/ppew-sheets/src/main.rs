@@ -174,6 +174,9 @@ struct SheetsApp {
     close_ask: Option<String>,
     /// 入力規則のプルダウンの送り（↑↓ で選んだ行を見せる）。
     list_scroll: gpui::ScrollHandle,
+    /// シートタブの横の送りと、そこへ送ったときの表示中のシート。
+    tab_scroll: gpui::ScrollHandle,
+    tab_shown: Cell<usize>,
     /// 開いているメニューと、その焦点。
     menu: Option<screen::Menu>,
     over: FocusHandle,
@@ -217,6 +220,8 @@ impl SheetsApp {
             zoom: 1.0,
             primary_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             list_scroll: gpui::ScrollHandle::new(),
+            tab_scroll: gpui::ScrollHandle::new(),
+            tab_shown: Cell::new(usize::MAX),
             menu: None,
             over: cx.focus_handle(),
             moving: false,
@@ -863,7 +868,8 @@ impl SheetsApp {
         let Some(k) = sheet_view::cell_key(
             e.keystroke.key.as_str(),
             m.shift,
-            secondary,
+            // シートの送りは Mac でも Ctrl+PageUp・PageDown を受ける
+            secondary || (m.control && e.keystroke.key.starts_with("page")),
             editing.map(|ed| ed.mode),
             composing,
         ) else {
