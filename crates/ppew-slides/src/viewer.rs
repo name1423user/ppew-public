@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyView, App, BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollStrategy, SharedString,
-    StyleRefinement, Subscription, Task, UniformListScrollHandle, Window, canvas, div, point,
-    prelude::*, px, size,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollHandle, ScrollStrategy,
+    SharedString, StyleRefinement, Subscription, Task, UniformListScrollHandle, Window, canvas,
+    div, point, prelude::*, px, size,
 };
 use ppew_core::edit::{CellRange, History, Op};
 use ppew_core::layout::{FontSystem, layout_slide};
@@ -384,6 +384,9 @@ pub struct Viewer {
     center: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 中央の欄の大きさ（拡大したときの紙の置き方に使う）。
     viewport: Rc<Cell<(f32, f32)>>,
+    /// 中央のスクロールと、前に描いたときの倍率（変わったら見ている所が動かないように直す）。
+    center_scroll: ScrollHandle,
+    shown_zoom: Cell<f32>,
     /// ノート欄（M7-T03）の開け閉めと、ノートの紙を描いた場所。
     notes: ppew_slides::notes_pane::NotesPane,
     notes_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -505,6 +508,8 @@ impl Viewer {
             exporting: false,
             center: Rc::default(),
             viewport: Rc::default(),
+            center_scroll: ScrollHandle::new(),
+            shown_zoom: Cell::new(1.0),
             notes: Default::default(),
             notes_bounds: Rc::default(),
             notes_scroll: gpui::ScrollHandle::new(),
