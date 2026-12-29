@@ -5,11 +5,14 @@ use ppew_wml::model::{Document, LineRule, ParaProps};
 use ppew_wml::new_document::A4_TWIP;
 
 use crate::image_ui;
+use crate::run_style_ui::Choice;
 use crate::sections_ui::MARGINS;
 use crate::text_input::{Para, TextInput};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
+    /// 選んでいる文字（選んでいなければ次に打つ文字）の大きさ。道具の帯の値を押して開く。
+    FontSize,
     Line,
     Before,
     After,
@@ -29,6 +32,7 @@ const EMU_PER_CM: f64 = 360_000.0;
 
 pub fn label(f: Field) -> &'static str {
     match f {
+        Field::FontSize => "文字の大きさ（pt）",
         Field::Line => "行間（行）",
         Field::Before => "段落の前の間隔（pt）",
         Field::After => "段落の後の間隔（pt）",
@@ -82,6 +86,8 @@ pub fn prefill(doc: &Document, para: &ParaProps, f: Field) -> String {
     let image = |b, r| image_ui::info(doc, b, r).map(|(w, h, _)| (w, h));
     let cm = |e: u64| short((e as f64 / EMU_PER_CM * 100.0).round() / 100.0);
     match f {
+        // 選んでいる範囲の値は呼ぶ側（open_value）が入れる。
+        Field::FontSize => String::new(),
         Field::Line => match para.line {
             Some((v, LineRule::Auto)) => short(f64::from(v) / 240.0),
             _ => String::new(),
@@ -144,6 +150,10 @@ fn twip_mm(v: f64) -> u32 {
 /// 欄の文字を文書に入れる。数が読めなければ、何も変えずに理由を返す。
 pub fn apply(t: &mut TextInput, f: Field, text: &str) -> Result<(), String> {
     match f {
+        Field::FontSize => {
+            let [v] = numbers(text, 1.0, 1638.0)?;
+            t.set_run_style(&Choice::Size(Some((v * 2.0).round() as u32)));
+        }
         Field::Line => {
             let [v] = numbers(text, 0.5, 10.0)?;
             t.set_para(Para::Line((v * 240.0).round() as i32));

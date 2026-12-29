@@ -44,6 +44,7 @@ impl WriterApp {
                 self.open_prompt(PromptKind::Author, cx);
                 if let Some(p) = self.prompt.as_mut() {
                     p.input = LineInput::new(self.author.clone());
+                    p.input.select_all();
                     p.input.end();
                 }
             }
