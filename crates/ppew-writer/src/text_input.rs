@@ -585,7 +585,12 @@ impl TextInput {
         if matches!(key, Key::Backspace | Key::Delete) && self.delete_picked() {
             return;
         }
+        // Enter は、選んであった書式を次の段落へ持って行く。
+        let chosen = self.pending.clone();
         self.forget_typing();
+        if key == Key::Enter {
+            self.pending = chosen;
+        }
         match key {
             Key::Backspace | Key::Delete | Key::Enter => {
                 if self.allowed() {
@@ -990,7 +995,12 @@ impl TextInput {
 
     fn split(&mut self) {
         let h = self.head;
-        let done = if self.ends_heading() {
+        let heading = self.ends_heading();
+        // 書体・大きさ・色・太字は次の段落へ続ける（見出しの次は標準に戻る）。
+        // shortcut: 空の段落の書式は保存されず、キャレットを移すと忘れる。
+        let like = (!heading).then(|| self.next_run());
+        self.pending = None;
+        let done = if heading {
             self.edit_selection(|e, _, b| {
                 e.apply(Edit::Replace {
                     at: b + 1,
@@ -1006,6 +1016,9 @@ impl TextInput {
                 block: h.block + 1,
                 offset: 0,
             });
+            if self.len(h.block + 1) == 0 {
+                self.pending = like.filter(|l| *l != Run::default());
+            }
         }
     }
 
@@ -1884,6 +1897,21 @@ mod tests {
             panic!()
         };
         assert!(p.runs.iter().all(|r| r.bold) && b.text() == "bold");
+    }
+
+    #[test]
+    fn enter_carries_the_format_to_the_next_paragraph() {
+        let mut t = blank();
+        t.toggle(true);
+        t.set_run_style(&Choice::Size(Some(40)));
+        t.commit("a");
+        t.key(Key::Enter, false);
+        t.key(Key::Enter, false);
+        t.commit("b");
+        let Block::Paragraph(p) = &t.blocks()[2] else {
+            panic!()
+        };
+        assert_eq!((p.runs[0].bold, p.runs[0].size), (true, Some(40)));
     }
 
     #[test]
