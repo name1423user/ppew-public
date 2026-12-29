@@ -1122,6 +1122,31 @@ fn a_single_press_picks_the_table_cell() {
     assert_eq!(app.shapes(), shapes - 1);
 }
 
+/// 読み取り専用のファイルは ⌘S でも上書きしない（開いた後に印が付いても）。
+#[test]
+fn save_key_refuses_a_read_only_file() {
+    let mut app = App::edited("locked");
+    let mut perm = std::fs::metadata(&app.path).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&app.path, perm).unwrap();
+    let before = (
+        std::fs::read(&app.path).unwrap(),
+        std::fs::metadata(&app.path).unwrap().modified().unwrap(),
+    );
+    app.keys("secondary-s");
+    app.settle();
+    let after = (
+        std::fs::read(&app.path).unwrap(),
+        std::fs::metadata(&app.path).unwrap().modified().unwrap(),
+    );
+    assert!(before == after);
+    assert_eq!(
+        app.read(|v| v.notice.as_ref().map(|n| n.0.to_string())),
+        Some(ppew_slides::autosave::MSG_READONLY.to_string())
+    );
+    app.update(|v, _, _| assert!(v.save_blocking().is_err()));
+}
+
 /// スライド一覧で選んだ後の Delete はそのスライドを消す。中央を押した後は消さない。
 #[test]
 fn delete_on_the_slide_list_removes_the_slide() {
