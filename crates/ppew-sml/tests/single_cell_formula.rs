@@ -57,6 +57,16 @@ fn single_cell_formulas_survive_save_and_reopen() {
         ("=SUM(tax)", "3", false),
         ("=SUMPRODUCT((MONTH(A2:A13)=1)*C2:C13)", "1", false),
         ("=SUMPRODUCT(LEN(B2:B13))", "24", false),
+        // 1つの値を取る関数も、SUMPRODUCT の中では範囲を1つずつ計算する
+        ("=SUMPRODUCT(ROUND(C2:C13,0))", "78", false),
+        ("=SUMPRODUCT(ISNUMBER(C2:C13)*C2:C13)", "78", false),
+        ("=SUMPRODUCT(1/COUNTIF(C2:C13,C2:C13))", "12", false),
+        ("=SUMPRODUCT((MOD(C2:C13,2)=0)*C2:C13)", "42", false),
+        (
+            "=SUMPRODUCT(--ISNUMBER(SEARCH(\"a\",B2:B13)),C2:C13)",
+            "78",
+            false,
+        ),
         ("=LOOKUP(2,1/(C2:C13>0),C2:C13)", "12", false),
         ("=SUM(C2:C13)", "78", false),
         ("=SUM(LEN(B2:B13))", "24", true),
