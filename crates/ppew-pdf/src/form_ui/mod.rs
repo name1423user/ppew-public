@@ -361,7 +361,8 @@ impl FormState {
             return;
         }
         for (f, e) in self.info.fields.iter().zip(fields) {
-            if e.value.name != f.name {
+            // 読み取り専用は変わらない。同じ名前の別の形の欄（読み取り専用にしてある）で、記入を消さない。
+            if e.value.name != f.name || f.read_only {
                 continue;
             }
             if e.value.value == f.value {
