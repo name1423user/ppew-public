@@ -91,6 +91,37 @@ fn last_row_and_col_are_not_walls() {
     assert_eq!(book(&w, |b| b.state.sel), (5001, 701));
 }
 
+/// 最後のマス（XFD1048576）に字があるシートの全選択・合計・コピー・Delete がすぐ終わる（183）。
+#[gpui::test]
+fn select_all_on_a_huge_used_range_stays_quick() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        fill(b, vec![(1, 1, "1".into()), (1_048_576, 16_384, "2".into())]);
+    });
+    let at = std::time::Instant::now();
+    w.keys("secondary-a");
+    let sum = book(&w, |b| {
+        let rect = b.sel.rect(b.state.sel);
+        crate::ui_layout::summarize(b.src(), &rect).sum
+    });
+    assert_eq!(sum, 3.0);
+    w.keys("secondary-c");
+    assert!(book(&w, |b| b
+        .notice
+        .as_deref()
+        .is_some_and(|n| n.contains("広すぎ"))));
+    w.keys("delete");
+    assert_eq!(
+        (input(&w, 1, 1), input(&w, 1_048_576, 16_384)),
+        (String::new(), String::new())
+    );
+    assert!(
+        at.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        at.elapsed()
+    );
+}
+
 /// 道具バーの大きさと数式バーの番地は打てる欄で、打った字はセルに入らない。
 #[test]
 fn size_and_address_boxes_take_typing() {

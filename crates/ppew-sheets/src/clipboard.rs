@@ -8,7 +8,7 @@
 
 use ppew_core::clip_table::{ClipCell, ClipTable, fits};
 use ppew_core::model::Align;
-use ppew_sml::{Applied, CellRange, Edit, PasteKind, parse_tsv};
+use ppew_sml::{Applied, CellRange, Edit, PASTE_MAX_CELLS, PasteKind, parse_tsv};
 
 use crate::render_format;
 use crate::sheet_view::{Book, CellKey};
@@ -63,6 +63,7 @@ pub(crate) fn cell_range(r: &Rect) -> CellRange {
     )
 }
 
+const COPY_TOO_WIDE: &str = "範囲が広すぎてコピーできません。範囲を小さく選んでください";
 const CUT_FILTERED: &str = "絞り込みで隠れた行を含む範囲は切り取れません";
 pub(crate) const INTO_FILTERED: &str =
     "絞り込みで隠れた行にかかるため、貼り付け・埋め込みはできません";
@@ -214,6 +215,15 @@ impl Book {
         }
         let doc = self.doc.as_ref()?;
         let sheet = self.active as u32;
+        // 文字にするのは使っている所まで（`copy_text` と同じ）。それでも広すぎれば固まるので断る。
+        let (mr, mc) = doc.wb.sheet_dims(sheet);
+        let span = |a: usize, z: usize, used: i32| {
+            z.min((used.max(1) as usize) - 1).saturating_sub(a) as u64 + 1
+        };
+        if span(rect.r0, rect.r1, mr) * span(rect.c0, rect.c1, mc) > PASTE_MAX_CELLS {
+            self.notice = Some(COPY_TOO_WIDE.to_string());
+            return None;
+        }
         let text = if visible_only {
             // 列全体は使用範囲で切ってから、見えている行の続きごとに文字にしてつなぐ。
             let last = (doc.wb.sheet_dims(sheet).0.max(1) as usize - 1).max(rect.r0);
