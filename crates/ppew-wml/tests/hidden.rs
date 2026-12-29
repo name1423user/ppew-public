@@ -52,3 +52,46 @@ fn hidden_text_is_not_drawn_but_is_saved_and_typing_stays_visible() {
     assert_eq!(xml.matches("MEMO").count(), 2, "{xml}");
     assert_eq!(xml.matches("<w:vanish/>").count(), 2, "{xml}");
 }
+
+#[test]
+fn hidden_text_and_hidden_character_styles_are_left_out_of_exports_and_copies() {
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let styles = format!(
+        "<w:styles xmlns:w=\"{w}\"><w:style w:type=\"character\" w:styleId=\"Base\"><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type=\"character\" w:styleId=\"Memo\"><w:basedOn w:val=\"Base\"/></w:style></w:styles>"
+    );
+    let rels = "<Relationship Id=\"rId9\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>";
+    let run = |rpr: &str, t: &str| format!("<w:r><w:rPr>{rpr}</w:rPr><w:t>{t}</w:t></w:r>");
+    let body = format!(
+        "<w:p>{}{}{}{}</w:p><w:tbl><w:tr><w:tc><w:p>{}{}</w:p></w:tc></w:tr></w:tbl><w:p/>",
+        run("", "AB"),
+        run("<w:vanish/>", "SECRET1"),
+        run("<w:rStyle w:val=\"Memo\"/>", "SECRET2"),
+        run("<w:rStyle w:val=\"Memo\"/><w:vanish w:val=\"0\"/>", "CD"),
+        run("", "EF"),
+        run("<w:rStyle w:val=\"Memo\"/>", "SECRET3"),
+    );
+    let bytes = common::mini_docx(&body, &[("word/styles.xml", &styles)], rels, "");
+    let pkg = ppew_core::package::open_package_bytes(bytes, &Default::default()).unwrap();
+    let e = Editor::new(ppew_wml::docx::load_package(&pkg).unwrap());
+    assert_eq!(drawn(&e), "ABCDEF");
+
+    let doc = e.document();
+    let fmt = ppew_wml::save_text::detect_format(b"x");
+    let outputs = [
+        ppew_wml::save_text::save_txt(doc, &fmt, false).unwrap(),
+        ppew_wml::save_text::save_md(doc, false).unwrap(),
+        ppew_wml::export::save_rtf(doc).unwrap(),
+        ppew_wml::export::save_html(doc, "t").unwrap(),
+    ];
+    for out in outputs {
+        let s = String::from_utf8(out).unwrap();
+        assert!(!s.contains("SECRET") && s.contains("CD"), "{s}");
+    }
+    assert!(ppew_wml::save_text::markdown_losses(doc).contains(&"隠し文字".to_string()));
+    let at = |block, offset| Pos { block, offset };
+    let copied = e.copy(at(0, 0), at(2, 0)).unwrap().plain_text();
+    assert!(
+        !copied.contains("SECRET") && copied.contains("EF"),
+        "{copied}"
+    );
+}

@@ -460,7 +460,7 @@ impl Html<'_> {
 
 /// .html のバイト列（UTF-8）。`title` はタブに出る名前。
 pub fn save_html(doc: &Document, title: &str) -> Result<Vec<u8>, TooLarge> {
-    html(doc, title, MAX_OUTPUT)
+    html(&doc.without_hidden(), title, MAX_OUTPUT)
 }
 
 fn html(doc: &Document, title: &str, limit: usize) -> Result<Vec<u8>, TooLarge> {
@@ -738,7 +738,7 @@ impl Rtf<'_> {
 
 /// .rtf のバイト列（ASCII。ほかの文字は `\u`）。
 pub fn save_rtf(doc: &Document) -> Result<Vec<u8>, TooLarge> {
-    rtf(doc, MAX_OUTPUT)
+    rtf(&doc.without_hidden(), MAX_OUTPUT)
 }
 
 fn rtf(doc: &Document, limit: usize) -> Result<Vec<u8>, TooLarge> {

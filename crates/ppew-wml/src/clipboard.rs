@@ -65,7 +65,10 @@ fn as_new_image(doc: &Document, r: &mut Run) {
 fn table_rows(t: &Table) -> impl Iterator<Item = Paragraph> + '_ {
     let cell = |blocks: &Vec<Block>| {
         let paras = blocks.iter().filter_map(|b| match b {
-            Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
+            Block::Paragraph(p) => {
+                let shown = p.runs.iter().filter(|r| !r.hidden);
+                Some(shown.map(|r| r.text.as_str()).collect())
+            }
             _ => None,
         });
         paras.collect::<Vec<String>>().join(" ")

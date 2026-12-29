@@ -41,6 +41,8 @@ pub(super) struct Collect {
     cell: (usize, usize),
     at: usize,
     cell_wrapped: Vec<CellText>,
+    /// `w:vanish` を持つ文字スタイルの id（`rStyle` で隠れるランを見分ける）。
+    pub hidden_styles: std::collections::HashSet<String>,
     /// (コメント id, 始まりか, 本文のブロック位置, 段落内の文字位置)。
     pub marks: Vec<(i32, bool, usize, usize)>,
 }
@@ -50,7 +52,8 @@ fn num(n: &Node, key: &str) -> Option<u32> {
 }
 
 pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Document, LoadError> {
-    parse_document_marks(xml, part, &mut Budget::new(lim)).map(|(d, _)| d)
+    let mut budget = Budget::new(lim);
+    parse_document_marks(xml, part, &mut budget, Default::default()).map(|(d, _)| d)
 }
 
 type Mark = (i32, bool, usize, usize);
@@ -60,9 +63,13 @@ pub(super) fn parse_document_marks(
     xml: &[u8],
     part: &str,
     budget: &mut Budget,
+    hidden_styles: std::collections::HashSet<String>,
 ) -> Result<(Document, Vec<Mark>), LoadError> {
     let mut doc = Document::default();
-    let mut cx = Collect::default();
+    let mut cx = Collect {
+        hidden_styles,
+        ..Default::default()
+    };
     let (body, fonts) = (&mut doc.body, &mut doc.fonts);
     let wrapped = &mut doc.body_wrapped;
     let mut take = |n: Node| {
@@ -757,7 +764,6 @@ fn run_props(rpr: &Node, run: &mut Run) {
         .and_then(|u| u.attr("val"))
         .is_some_and(|v| v != "none");
     run.strike = rpr.flag("strike") || rpr.flag("dstrike");
-    // shortcut: 文字スタイル（`rStyle`）の `vanish` は読まない（ランに style id を持たせる必要がある）。
     run.hidden = rpr.flag("vanish");
     run.vert_align = rpr.child("vertAlign").and_then(|v| match v.attr("val")? {
         "superscript" => Some(VertAlign::Superscript),
@@ -788,6 +794,11 @@ fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
     };
     if let Some(rpr) = r.child("rPr") {
         run_props(rpr, &mut run);
+        // ランの指定が無ければ文字スタイルの隠し文字
+        let style = rpr.child("rStyle").and_then(|s| s.attr("val"));
+        if rpr.child("vanish").is_none() {
+            run.hidden = style.is_some_and(|s| cx.hidden_styles.contains(s));
+        }
     }
     for c in &r.children {
         match c.name.as_str() {
@@ -1053,7 +1064,13 @@ mod tests {
     fn positions_count_chars_across_runs_and_revisions() {
         let x = "<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>あい</w:t></w:r><w:commentRangeStart w:id=\"0\"/><w:ins w:id=\"1\"><w:r><w:t>うえ</w:t></w:r><w:r><w:rPr><w:rPrChange w:id=\"2\"/></w:rPr><w:t>お</w:t></w:r></w:ins><w:del w:id=\"3\"><w:r><w:delText>x</w:delText></w:r></w:del><w:commentRangeEnd w:id=\"0\"/></w:p></w:body></w:document>";
         let lim = XmlLimits::default();
-        let (d, marks) = parse_document_marks(x.as_bytes(), "d", &mut Budget::new(&lim)).unwrap();
+        let (d, marks) = parse_document_marks(
+            x.as_bytes(),
+            "d",
+            &mut Budget::new(&lim),
+            Default::default(),
+        )
+        .unwrap();
         let Block::Paragraph(p) = &d.body[0] else {
             panic!()
         };

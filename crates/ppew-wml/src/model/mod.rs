@@ -93,6 +93,61 @@ pub struct FormField {
 }
 
 impl Document {
+    /// 人に渡す写し（txt・md・rtf・html の書き出し）: 隠し文字とその画像・脚注の参照を抜く。
+    pub fn without_hidden(&self) -> std::borrow::Cow<'_, Document> {
+        fn strip(doc: &Document, blocks: &mut [Block]) {
+            for b in blocks {
+                match b {
+                    Block::Paragraph(p) => {
+                        let style = doc.resolve_style(p.style_id.as_deref());
+                        let all = style.and_then(|s| s.vanish) == Some(true);
+                        if !all && !p.runs.iter().any(|r| r.hidden) {
+                            continue;
+                        }
+                        let gone: Vec<usize> = p
+                            .runs
+                            .iter()
+                            .filter(|r| all || r.hidden)
+                            .map(|r| r.source.index)
+                            .collect();
+                        p.runs.retain(|r| !(all || r.hidden));
+                        p.images.retain(|&i| {
+                            let at = doc.images.get(i).map(|img| img.source.index);
+                            at.is_none_or(|at| !gone.contains(&at))
+                        });
+                    }
+                    Block::Table(t) => {
+                        for c in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                            strip(doc, c);
+                        }
+                    }
+                    Block::Other(_) => {}
+                }
+            }
+        }
+        let styled = self.styles.iter().any(|s| s.vanish == Some(true));
+        let marked = |blocks: &[Block]| {
+            let mut stack: Vec<&Block> = blocks.iter().collect();
+            while let Some(b) = stack.pop() {
+                match b {
+                    Block::Paragraph(p) if p.runs.iter().any(|r| r.hidden) => return true,
+                    Block::Table(t) => stack.extend(t.rows.iter().flat_map(|r| &r.cells).flatten()),
+                    _ => {}
+                }
+            }
+            false
+        };
+        if !styled && !marked(&self.body) && !self.footnotes.iter().any(|f| marked(&f.blocks)) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut out = self.clone();
+        strip(self, &mut out.body);
+        for f in &mut out.footnotes {
+            strip(self, &mut f.blocks);
+        }
+        std::borrow::Cow::Owned(out)
+    }
+
     /// ブロック `b` の後ろに出す、表示だけの段落。編集で足したブロック（部品名が空）には無い。
     pub fn wrapped_after<'a>(&'a self, b: &'a Block) -> impl Iterator<Item = &'a Paragraph> {
         let source = match b {
