@@ -1114,11 +1114,7 @@ impl WriterApp {
                 return;
             }
             if combo != LineCombo::Pass {
-                let text = cx.read_from_clipboard().and_then(|i| i.text());
-                if let (LineCombo::Paste, Some(t), Some(l)) = (combo, text, self.line_input()) {
-                    l.replace(None, &t);
-                    self.line_changed(cx);
-                }
+                self.line_edit(combo, shift, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1347,6 +1343,35 @@ impl WriterApp {
     }
 
     /// 文字・変換の入力を受ける1行の欄（開いていれば）。
+    /// 1行の欄の ⌘C・⌘X・⌘V・⌘Z。
+    fn line_edit(&mut self, combo: LineCombo, shift: bool, cx: &mut Context<Self>) {
+        let pasted = match combo {
+            LineCombo::Paste => cx.read_from_clipboard().and_then(|i| i.text()),
+            _ => None,
+        };
+        let Some(l) = self.line_input() else { return };
+        let picked = l.selected_text().map(str::to_string);
+        match combo {
+            LineCombo::Copy | LineCombo::Cut => {
+                let Some(picked) = picked else { return };
+                if combo == LineCombo::Cut {
+                    l.replace(None, "");
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(picked));
+            }
+            LineCombo::Paste => {
+                let Some(t) = pasted else { return };
+                l.replace(None, &t);
+            }
+            LineCombo::Undo if !shift => l.undo(),
+            _ => return,
+        }
+        if combo != LineCombo::Copy {
+            self.line_changed(cx);
+        }
+        cx.notify();
+    }
+
     fn line_input(&mut self) -> Option<&mut ppew_ui::line_input::LineInput> {
         if let Some(p) = self.palette.as_mut() {
             return Some(&mut p.input);
