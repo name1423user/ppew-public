@@ -636,15 +636,14 @@ impl SheetsApp {
             .child(tabs)
             .when(!reader, |d| {
                 d.child(sheet_button("sheet-add", "＋", editable, Book::add_sheet).flex_none())
-                    .child(
-                        sheet_button(
-                            "sheet-delete",
-                            "シートを削除",
-                            b.can_delete_sheet(),
-                            Book::delete_sheet,
-                        )
-                        .flex_none(),
-                    )
+                    .child({
+                        let el = panel::button("sheet-delete", "シートを削除").flex_none();
+                        if b.can_delete_sheet() {
+                            el.on_click(cx.listener(|v, _, w, cx| v.delete_sheet(w, cx)))
+                        } else {
+                            disabled(el)
+                        }
+                    })
             });
         let bottom = menu_bar(shell::status_bar())
             .pl(px(4.))
