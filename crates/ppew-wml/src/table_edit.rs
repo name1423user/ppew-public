@@ -122,6 +122,13 @@ impl Editor {
             rows: vec![row; rows],
             ..Default::default()
         };
+        // 節の設定（`sectPr`）の後ろには置かない
+        let end = crate::edit::end_of_text(self.document());
+        let at = if at == self.document().body.len() {
+            end
+        } else {
+            at
+        };
         self.run(Step::Body(at, 0, vec![Block::Table(t)]))
     }
 

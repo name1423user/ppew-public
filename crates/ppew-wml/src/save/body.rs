@@ -1725,10 +1725,12 @@ pub(super) fn body_xml_at(
     removed: &[(&str, usize)],
 ) -> Result<Vec<u8>, SaveError> {
     let body = root.kid("body").ok_or(SaveError::Broken)?;
-    if body.kids.len() != orig.len() || body.kids.is_empty() {
+    if body.kids.len() != orig.len() || (body.kids.is_empty() && body.is_empty_el()) {
         return Err(SaveError::Broken);
     }
-    let mut out = xml[..body.kids[0].start].to_vec();
+    let from = body.kids.first().map_or(body.open_end, |k| k.start);
+    let to = body.kids.last().map_or(body.open_end, |k| k.end);
+    let mut out = xml[..from].to_vec();
     out.extend(blocks_xml(
         xml,
         body.prefix(),
@@ -1739,7 +1741,7 @@ pub(super) fn body_xml_at(
         decisions,
         removed,
     )?);
-    out.extend_from_slice(&xml[body.kids[body.kids.len() - 1].end..]);
+    out.extend_from_slice(&xml[to..]);
     Ok(out)
 }
 
