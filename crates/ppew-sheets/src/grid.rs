@@ -154,6 +154,19 @@ pub trait CellSource {
         }
         Some(v)
     }
+    /// `rows`・`cols`（両端を含む）の中で値か入力のあるセル（行, 列の昇順）。列全体・全体の選択の
+    /// 合計・消去で全マスを回さないため。既定は全マスを見る（小さい元だけ）。
+    fn filled(&self, rows: (usize, usize), cols: (usize, usize)) -> Vec<(usize, usize)> {
+        let mut v = Vec::new();
+        for r in rows.0..(rows.1.saturating_add(1)).min(self.rows()) {
+            for c in cols.0..(cols.1.saturating_add(1)).min(self.cols()) {
+                if !self.value(r, c).is_empty() || !self.input(r, c).is_empty() {
+                    v.push((r, c));
+                }
+            }
+        }
+        v
+    }
     /// 写しを作り直さずに直すときの入口（ブックの写しだけが自分を返す）。
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None

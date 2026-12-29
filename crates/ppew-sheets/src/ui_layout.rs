@@ -272,17 +272,14 @@ impl Summary {
 
 pub fn summarize(src: &dyn CellSource, r: &Rect) -> Summary {
     let mut s = Summary::default();
-    for row in r.r0..=r.r1.min(src.rows().saturating_sub(1)) {
-        for col in r.c0..=r.c1.min(src.cols().saturating_sub(1)) {
-            let v = src.value(row, col);
-            if v.is_empty() {
-                continue;
-            }
-            s.count += 1;
-            if let Some(n) = src.number(row, col) {
-                s.sum += n;
-                s.numbers += 1;
-            }
+    for (row, col) in src.filled((r.r0, r.r1), (r.c0, r.c1)) {
+        if src.value(row, col).is_empty() {
+            continue;
+        }
+        s.count += 1;
+        if let Some(n) = src.number(row, col) {
+            s.sum += n;
+            s.numbers += 1;
         }
     }
     s

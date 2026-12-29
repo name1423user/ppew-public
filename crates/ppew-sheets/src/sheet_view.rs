@@ -592,11 +592,34 @@ impl Book {
             // 値・幅・高さが変わったかもしれない: グラフも取り直す。
             self.charts.invalidate();
         }
+        self.keep_reach();
         let src = self.src();
         let (rows, cols) = (src.rows(), src.cols());
         let (r, c) = self.state.sel;
         self.state.sel = (r.min(rows.saturating_sub(1)), c.min(cols.saturating_sub(1)));
         self.sel.clamp(rows, cols);
+    }
+
+    /// 表示中の写しを `at`（0 始まり）まで延ばす。延ばせない元なら false。
+    pub(crate) fn grow_to(&mut self, at: (usize, usize)) -> bool {
+        let Some(g) = self
+            .sheets
+            .get_mut(self.active)
+            .and_then(|s| s.1.as_any_mut())
+            .and_then(|a| a.downcast_mut::<book::SheetGrid>())
+        else {
+            return false;
+        };
+        g.grow(at);
+        true
+    }
+
+    /// 写しを直した後: 使っている所が縮んでも、選んでいる所までは出したままにする。
+    fn keep_reach(&mut self) {
+        let (sel, end) = (self.state.sel, self.sel.cursor(self.state.sel));
+        // 列全体・行全体の端は表の端なので延ばさない。
+        let end = if self.sel.whole.is_some() { sel } else { end };
+        self.grow_to((sel.0.max(end.0), sel.1.max(end.1)));
     }
 
     /// `i`（シートの数に収める）を表示する。別のシートなら見た位置と選択を初めに戻す。
@@ -705,6 +728,7 @@ impl Book {
     fn after_change(&mut self, warnings: &[Warning]) {
         self.edits += 1;
         self.refresh_active();
+        self.keep_reach();
         self.check_filter_panel();
         self.refresh_explain();
         self.refresh_preflight();
@@ -1125,8 +1149,8 @@ impl Book {
         let mut cells = Vec::new();
         // 列全体・行全体の選択は表の外まで及ぶが、表の外のセルは空。
         let rows = self.unfiltered_runs(rect.r0, rect.r1.min(src.rows().saturating_sub(1)));
-        for r in rows.into_iter().flat_map(|(a, z)| a..=z) {
-            for c in rect.c0..=rect.c1.min(src.cols().saturating_sub(1)) {
+        for (a, z) in rows {
+            for (r, c) in src.filled((a, z), (rect.c0, rect.c1)) {
                 if !src.input(r, c).is_empty() {
                     if self.in_pivot(sheet, &Rect::cell((r, c))) {
                         self.notice = Some(crate::pivot_ui::INTO_PIVOT.into());
@@ -3015,15 +3039,16 @@ mod tests {
         press(&mut b, "tab", true);
         assert_eq!(b.state.sel, (0, 0));
         assert_eq!(b.src().value(0, 0), "4");
-        // 最後の列で Tab、最後の行で Enter。
+        // 出している表の最後の列で Tab、最後の行で Enter: 表が延びて先へ動く。
         let (rows, cols) = (b.src().rows(), b.src().cols());
         b.state.sel = (rows - 1, cols - 1);
         b.type_text(None, "5");
         press(&mut b, "tab", false);
-        assert_eq!(b.state.sel, (rows - 1, cols - 1));
+        assert_eq!(b.state.sel, (rows - 1, cols));
+        b.state.sel = (rows - 1, cols - 1);
         b.type_text(None, "6");
         press(&mut b, "enter", false);
-        assert_eq!(b.state.sel, (rows - 1, cols - 1));
+        assert_eq!(b.state.sel, (rows, cols - 1));
         assert_eq!(b.src().value(rows - 1, cols - 1), "6");
         // 編集していない Enter・Tab も同じ向きに動く。
         b.state.sel = (2, 2);
@@ -3457,11 +3482,11 @@ mod tests {
         b.state.sel = (249, 130);
         b.type_text(None, "1");
         press(&mut b, "tab", false);
-        assert_eq!((b.src().rows(), b.src().cols()), (250, 131));
-        // 戻すと表は既定の大きさへ縮み、変わったセルは表の外になる。選択は表の中に収める。
+        assert_eq!((b.src().rows(), b.src().cols()), (350, 157));
+        // 戻して使っている所が縮んでも、戻したセルは表の中に残して選ぶ。
         press_undo(&mut b, false);
-        assert_eq!((b.src().rows(), b.src().cols()), (200, 100));
-        assert_eq!(b.state.sel, (199, 99));
+        assert_eq!(b.state.sel, (249, 130));
+        assert!(b.src().rows() > 249 && b.src().cols() > 130);
     }
 
     #[test]

@@ -56,6 +56,230 @@ fn with_book(w: &mut Win<SheetsApp>, f: impl FnOnce(&mut Book)) {
     });
 }
 
+/// 1枚目にまとめて入れる（行・列は 1 始まり）。
+fn fill(b: &mut Book, cells: Vec<(i32, i32, String)>) {
+    let edit = ppew_sml::Edit::SetInputs { sheet: 0, cells };
+    let a = b.doc.as_mut().unwrap().apply(edit).unwrap();
+    b.changed(&a.warnings);
+}
+
+/// 使っている最後の行・列の先へも動け、番地の欄は表の先へも移れる（166）。
+#[gpui::test]
+fn last_row_and_col_are_not_walls() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        let cells = (1..=300)
+            .map(|r| (r, 1, r.to_string()))
+            .chain((1..=100).map(|c| (1, c, c.to_string())))
+            .collect();
+        fill(b, cells);
+    });
+    w.keys("secondary-end down down home");
+    w.typ("777");
+    w.keys("enter");
+    assert_eq!(input(&w, 300, 1), "300");
+    assert_eq!(input(&w, 302, 1), "777");
+    w.keys("secondary-end right right");
+    assert!(book(&w, |b| b.state.sel.1) >= 101);
+    w.press("name-box");
+    w.typ("ZZ5000");
+    w.keys("enter");
+    assert_eq!(book(&w, |b| b.state.sel), (4999, 701));
+    w.typ("9");
+    w.keys("enter down");
+    assert_eq!(input(&w, 5000, 702), "9");
+    assert_eq!(book(&w, |b| b.state.sel), (5001, 701));
+}
+
+/// 最後のマス（XFD1048576）に字があるシートの全選択・合計・コピー・Delete がすぐ終わる（183）。
+#[gpui::test]
+fn select_all_on_a_huge_used_range_stays_quick() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        fill(b, vec![(1, 1, "1".into()), (1_048_576, 16_384, "2".into())]);
+    });
+    let at = std::time::Instant::now();
+    w.keys("secondary-a");
+    let sum = book(&w, |b| {
+        let rect = b.sel.rect(b.state.sel);
+        crate::ui_layout::summarize(b.src(), &rect).sum
+    });
+    assert_eq!(sum, 3.0);
+    w.keys("secondary-c");
+    assert!(book(&w, |b| b
+        .notice
+        .as_deref()
+        .is_some_and(|n| n.contains("広すぎ"))));
+    w.keys("delete");
+    assert_eq!(
+        (input(&w, 1, 1), input(&w, 1_048_576, 16_384)),
+        (String::new(), String::new())
+    );
+    assert!(
+        at.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        at.elapsed()
+    );
+}
+
+/// グラフを選んだ ⌘C は有効セルを写さず知らせる（169: 数字のマスへ貼っても消えない）。
+#[gpui::test]
+fn copying_a_selected_chart_keeps_the_clipboard() {
+    let mut w = open_saved();
+    with_book(&mut w, |b| {
+        fill(
+            b,
+            vec![
+                (1, 1, "a".into()),
+                (2, 1, "c".into()),
+                (1, 2, "b".into()),
+                (2, 2, "2".into()),
+                (4, 4, "9".into()),
+            ],
+        );
+        b.sel.start_drag((0, 0));
+        b.state.sel = (1, 1);
+        assert!(b.add_chart(crate::chart_edit::NewKind::Bar));
+        b.sel.collapse();
+        b.state.sel = (9, 9);
+    });
+    w.keys("secondary-c");
+    assert!(book(&w, |b| b
+        .notice
+        .as_deref()
+        .is_some_and(|n| n.contains("グラフ"))));
+    w.keys("escape");
+    with_book(&mut w, |b| b.state.sel = (3, 3));
+    w.keys("secondary-v");
+    assert_eq!(input(&w, 4, 4), "9");
+}
+
+/// コピーの後に「＋」でシートを足して貼れる（186）。
+#[gpui::test]
+fn paste_after_adding_a_sheet() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        fill(b, vec![(1, 1, "5".into()), (4, 4, "9".into())])
+    });
+    w.keys("secondary-c");
+    w.press("sheet-add");
+    w.keys("secondary-v");
+    assert_eq!(
+        book(&w, |b| (b.active, b.src().value(0, 0))),
+        (1, "5".to_string())
+    );
+}
+
+/// 右の欄の「閉じる」をキーボードで押しても、次のキーは表へ届く（187）。
+#[gpui::test]
+fn closing_a_panel_with_the_keyboard_returns_to_the_grid() {
+    let mut closed = false;
+    for tabs in 0..20 {
+        let mut w = open();
+        w.keys("secondary-k");
+        w.typ("条件付き書式");
+        w.keys("enter");
+        assert!(book(&w, |b| b.cond.open));
+        w.keys("f6 f6 f6");
+        for _ in 0..tabs {
+            w.keys("tab");
+        }
+        w.keys("enter");
+        // キーで押したボタンは、キーを離したときに効く。
+        w.update(|_, window, cx| {
+            window.defer(cx, |window, cx| {
+                let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                let up = gpui::InputEvent::to_platform_input(gpui::KeyUpEvent { keystroke });
+                window.dispatch_event(up, cx);
+            });
+        });
+        w.settle();
+        if !book(&w, |b| b.cond.open) {
+            closed = true;
+            w.typ("7");
+            w.keys("enter");
+            assert_eq!(input(&w, 1, 1), "7", "Tab {tabs} 回");
+            break;
+        }
+    }
+    assert!(closed, "閉じるボタンに届かない");
+}
+
+/// 別の窓（新しい表）へ貼っても、値は丸めず、式・書式・罫線・文字の数字が残る（174）。
+#[gpui::test]
+fn paste_into_another_window_keeps_values_formulas_and_formats() {
+    use ppew_sml::{BorderChange, BorderTarget, Edit, FormatChange, LineStyle};
+    let mut a = open();
+    let mut board = None;
+    with_book(&mut a, |b| {
+        fill(
+            b,
+            vec![
+                (1, 1, "1.23456789".into()),
+                (1, 2, "=A1*2".into()),
+                (2, 1, "'001".into()),
+                (2, 2, "0.5".into()),
+            ],
+        );
+        let format = |range, change| Edit::SetFormat {
+            sheet: 0,
+            range,
+            change,
+        };
+        for edit in [
+            format(
+                (1, 1, 1, 2),
+                FormatChange {
+                    num_fmt: Some("0.0".into()),
+                    bold: Some(true),
+                    fill: Some(Some(0xffff00)),
+                    ..Default::default()
+                },
+            ),
+            format(
+                (1, 1, 2, 2),
+                FormatChange {
+                    border: Some(BorderChange {
+                        target: BorderTarget::All,
+                        line: Some((LineStyle::Thin, 0)),
+                    }),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let done = b.doc.as_mut().unwrap().apply(edit).unwrap();
+            b.changed(&done.warnings);
+        }
+        b.sel.start_drag((0, 0));
+        b.sel.set_end((1, 1));
+        board = b.copy(false);
+    });
+    let mut other = open();
+    with_book(&mut other, |b| {
+        b.state.sel = (2, 2);
+        assert!(
+            b.paste(board.clone(), ppew_sml::PasteKind::All),
+            "{:?}",
+            b.notice
+        );
+    });
+    assert_eq!(input(&other, 3, 3), "1.23456789");
+    assert_eq!(input(&other, 3, 4), "=C3*2");
+    book(&other, |b| {
+        let wb = &b.doc.as_ref().unwrap().wb;
+        assert_eq!(wb.cell_text(0, 3, 3), "1.2");
+        assert_eq!(wb.cell_text(0, 4, 3), "001");
+        let f = wb.cell_style(0, 2, 3);
+        assert_eq!(
+            (f.bold, f.fill, f.num_fmt.as_str()),
+            (true, Some(0xffff00), "0.0")
+        );
+        let g = wb.cell_style(0, 3, 3);
+        assert!(g.top.is_some() && g.left.is_some() && !g.bold);
+        assert!(b.notice.is_none(), "{:?}", b.notice);
+    });
+}
+
 /// 道具バーの大きさと数式バーの番地は打てる欄で、打った字はセルに入らない。
 #[test]
 fn size_and_address_boxes_take_typing() {
@@ -102,7 +326,7 @@ fn size_and_address_boxes_take_typing() {
             c1: 2
         }
     );
-    for bad in ["zzz", "A0", "A999999", "Sheet1!A1"] {
+    for bad in ["zzz", "A0", "A9999999", "Sheet1!A1"] {
         w.press("name-box");
         w.typ(bad);
         w.keys("enter");
