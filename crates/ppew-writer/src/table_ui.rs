@@ -324,13 +324,53 @@ pub fn insert_copied(ed: &mut Editor, at: usize, t: &ClipTable) -> Result<usize,
 pub fn run(t: &mut TextInput, block: usize, sel: TableSel, cmd: TableCmd) {
     let mut next = None;
     let inside = t.cell().is_some();
+    let picked: Vec<_> = t.picked_cells().iter().map(|c| (c.row, c.cell)).collect();
     let ok = t.edit_document(|e| {
-        next = Some(apply(e, block, sel, cmd)?);
+        next = Some(match picked.is_empty() {
+            true => apply(e, block, sel, cmd)?,
+            false => apply_picked(e, block, &picked, cmd)?,
+        });
         Ok(())
     });
     if let Some(to) = next.filter(|&to| ok && inside && to != sel) {
         t.enter_cell(block, to, false);
     }
+}
+
+/// 複数のセル `(行, セル)` への表の操作（まとめて1回で戻る）。塗り・結合・行と列の削除は全部に、
+/// ほかは先頭のセルに行う。
+fn apply_picked(
+    ed: &mut Editor,
+    block: usize,
+    cells: &[(usize, usize)],
+    cmd: TableCmd,
+) -> Result<TableSel, EditError> {
+    let mut rows: Vec<usize> = cells.iter().map(|c| c.0).collect();
+    let mut cols: Vec<usize> = cells.iter().map(|c| c.1).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    cols.sort_unstable();
+    cols.dedup();
+    let (Some(&row), Some(&col)) = (rows.first(), cols.first()) else {
+        return Err(EditError::OutOfRange);
+    };
+    let first = TableSel { row, col };
+    ed.begin_group();
+    let done = match cmd {
+        TableCmd::Fill(_) => cells
+            .iter()
+            .try_for_each(|&(row, col)| apply(ed, block, TableSel { row, col }, cmd).map(drop)),
+        TableCmd::DeleteRow => rows.iter().rev().try_for_each(|&r| ed.delete_row(block, r)),
+        TableCmd::DeleteCol => cols.iter().rev().try_for_each(|&c| ed.delete_col(block, c)),
+        TableCmd::MergeRight | TableCmd::MergeDown => {
+            let last = |v: &[usize], from: usize| v.last().map_or(1, |&l| l - from + 1);
+            ed.merge_cells(block, row, col, last(&rows, row), last(&cols, col))
+        }
+        _ => apply(ed, block, first, cmd).map(drop),
+    };
+    ed.end_group();
+    done?;
+    Ok(clamp(ed.document(), block, first))
 }
 
 /// 表の操作を1つ行い、操作後に選ぶセルを返す。
