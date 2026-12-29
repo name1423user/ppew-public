@@ -589,6 +589,14 @@ impl Book {
         out
     }
 
+    /// シート `sheet` の行 `row`（1 始まり）を絞り込みで隠しているか。
+    pub(crate) fn is_filtered(&self, sheet: u32, row: i32) -> bool {
+        self.doc
+            .as_ref()
+            .and_then(|d| d.wb.auto_filter(sheet))
+            .is_some_and(|f| f.hidden.contains(&row))
+    }
+
     /// `r0..=r1` に絞り込みで隠した行があるか。
     pub(crate) fn has_filtered(&self, r0: usize, r1: usize) -> bool {
         self.unfiltered_runs(r0, r1) != [(r0, r1)]
@@ -1526,6 +1534,47 @@ mod tests {
         b.undo_redo(false, VP);
         b.undo_redo(false, VP);
         assert_eq!(names(&b, r, c), ["b", "c", "a", "d"]);
+    }
+
+    #[test]
+    fn filtered_rows_are_left_alone_by_replace_and_clean() {
+        let mut b = book();
+        let (r, c) = filtered_table(&mut b);
+        // すべて置換: 見えている a の行の 20 だけ（隠れた行の数字の 0 は残る）
+        b.find.query = "0".into();
+        b.find.with = "5".into();
+        select(&mut b, (r, c), (r, c));
+        assert!(b.replace_all(), "{:?}", b.notice);
+        let points = |b: &Book| {
+            (1..=4)
+                .map(|i| b.src().input(r + i, c + 1))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(points(&b), ["30", "10", "25", "40"]);
+        // 置換: 隠れた行のセルは変えない
+        select(&mut b, (r + 1, c + 1), (r + 1, c + 1));
+        b.replace_one(VP);
+        assert_eq!(points(&b), ["30", "10", "25", "40"]);
+        // 掃除: 隠れた行の余分な空白は候補に出ない
+        assert!(b.toggle_filter());
+        put(&mut b, (r + 2, c), " c ");
+        put(&mut b, (r + 3, c), " a ");
+        select(&mut b, (r, c), (r, c));
+        assert!(b.toggle_filter());
+        assert!(b.open_filter(n(c + 1)));
+        b.with_filter(|p| p.set_kind(FilterMode::Number(NumOp::Ge)));
+        assert!(b.set_filter_text(Field::FilterNum1, "25".into()));
+        assert!(b.apply_filter(false));
+        select(&mut b, (r, c), (r + 4, c + 1));
+        b.open_clean();
+        let rows: Vec<i32> = b
+            .clean
+            .as_ref()
+            .map(|p| p.items.iter().map(|i| i.cand.row).collect())
+            .unwrap_or_default();
+        // 25 以上は b・a(25)・d。c の行だけが隠れる
+        assert!(rows.contains(&n(r + 3)), "{rows:?}");
+        assert!(!rows.contains(&n(r + 2)), "{rows:?}");
     }
 
     #[test]

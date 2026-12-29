@@ -2,7 +2,7 @@
 //! 欄は右パネルの入力欄（`Field::FindText`・`FindWith`）を使い、文字はこの欄の状態に残す。
 //! 照合・置換の操作そのものは ppew-sml（`find_next`・`replace_edit`・`replace_all_edit`）。
 
-use ppew_sml::{FindOptions, LookIn};
+use ppew_sml::{Edit, FindOptions, LookIn};
 
 use crate::format_panel::Field;
 use crate::sheet_view::Book;
@@ -280,7 +280,11 @@ impl Book {
                 return false;
             }
         };
-        if let Some(edit) = edit {
+        // 絞り込みで隠れた行は置換しない（次を探すだけ）
+        if let Some(edit) = edit.filter(|_| !self.is_filtered(at.0, at.1)) {
+            let Some(doc) = &mut self.doc else {
+                return false;
+            };
             match doc.apply(edit) {
                 Ok(a) => {
                     self.note_applied(&a);
@@ -305,7 +309,7 @@ impl Book {
             return false;
         };
         let f = &self.find;
-        let (edit, n) = match doc
+        let (mut edit, mut n) = match doc
             .read(|wb, _| wb.replace_all_edit(&f.query, &f.with, &f.opts, sheet))
             .and_then(|r| r)
         {
@@ -318,6 +322,18 @@ impl Book {
                 self.notice = Some(msg);
                 return false;
             }
+        };
+        // 絞り込みで隠れた行は置換しない
+        if let Edit::SetInputsInBook { cells } = &mut edit {
+            cells.retain(|c| !self.is_filtered(c.0, c.1));
+            n = cells.len();
+        }
+        if n == 0 {
+            self.notice = Some(NOTHING_TO_REPLACE.to_string());
+            return false;
+        }
+        let Some(doc) = &mut self.doc else {
+            return false;
         };
         match doc.apply(edit) {
             Ok(a) => {
