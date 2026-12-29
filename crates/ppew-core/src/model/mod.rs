@@ -852,6 +852,10 @@ pub struct RunProps {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    /// 取り消し線（`a:rPr/@strike`。二重線も1本で描く）。
+    pub strike: bool,
+    /// 上付き（正）・下付き（負）。OOXML の `baseline` そのまま（1/1000 パーセント。30000 = 30%）。
+    pub baseline: i32,
     pub color: Color,
     /// 文字のハイパーリンク（`a:rPr/a:hlinkClick` の外部の関係先の URL そのまま。AC-027）。
     pub hyperlink: Option<String>,
@@ -869,6 +873,8 @@ impl Default for RunProps {
             bold: false,
             italic: false,
             underline: false,
+            strike: false,
+            baseline: 0,
             color: Color::BLACK,
             hyperlink: None,
             slide_number: None,

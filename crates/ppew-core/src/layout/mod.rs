@@ -33,11 +33,18 @@ use crate::model::{self, Color, Dash, Emu, Fill, Line, Shadow, Shape, ShapeKind,
 
 /// parley に渡す文字の色（`Brush` は `Default` が要るので包む）。
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ink(pub Color);
+pub struct Ink {
+    pub color: Color,
+    /// 上付き・下付きで基線から上げる量（ポイント。負は下げる）。
+    pub raise: f32,
+}
 
 impl Default for Ink {
     fn default() -> Self {
-        Ink(Color::BLACK)
+        Ink {
+            color: Color::BLACK,
+            raise: 0.0,
+        }
     }
 }
 

@@ -1267,3 +1267,59 @@ fn clipped_layout_clips_text_shapes_and_honors_fixed_line_height() {
         "{baselines:?}"
     );
 }
+
+/// 212: 上付きは小さく上に、取り消し線は線が引かれる。
+#[test]
+fn superscript_and_strikethrough_are_drawn() {
+    let span = |text: &str, props: RunProps| Run {
+        text: text.into(),
+        props,
+    };
+    let base = props(2000);
+    let body = TextBody {
+        paragraphs: vec![Paragraph {
+            runs: vec![
+                span("x", base.clone()),
+                span(
+                    "2",
+                    RunProps {
+                        baseline: 30_000,
+                        ..base.clone()
+                    },
+                ),
+                span(
+                    "z",
+                    RunProps {
+                        strike: true,
+                        ..base.clone()
+                    },
+                ),
+            ],
+            end_props: base,
+            ..Paragraph::default()
+        }],
+        ..TextBody::default()
+    };
+    let list = run(&text_box(400.0, 100.0, body));
+    let glyphs: Vec<(f32, f32)> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs {
+                size,
+                origin,
+                glyphs,
+                ..
+            } => Some((*size, origin.y + glyphs[0].y)),
+            _ => None,
+        })
+        .collect();
+    assert!(glyphs[1].0 < glyphs[0].0, "{glyphs:?}");
+    assert!(glyphs[1].1 < glyphs[0].1 - 5.0, "{glyphs:?}");
+    let lines = list
+        .items
+        .iter()
+        .filter(|i| matches!(i, DisplayItem::Fill { .. }))
+        .count();
+    assert_eq!(lines, 1);
+}

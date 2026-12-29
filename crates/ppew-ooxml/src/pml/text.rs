@@ -251,6 +251,11 @@ fn run_props(chain: &[&Element], cc: &ColorCtx<'_>, fonts: &mut Vec<String>) -> 
         bold: flag("b"),
         italic: flag("i"),
         underline: attr("u").is_some_and(|u| u != "none"),
+        strike: attr("strike").is_some_and(|v| v != "noStrike"),
+        baseline: attr("baseline")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0)
+            .clamp(-100_000, 100_000),
         color,
         hyperlink: None,
         slide_number: None,
