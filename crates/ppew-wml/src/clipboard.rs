@@ -195,6 +195,20 @@ impl Editor {
         if let Some(step) = self.tracked_paste(pos, clip)? {
             return self.run(step);
         }
+        // 段落の頭に何段落か貼る: 貼る段落はコピー元の書式で前に入れ、いた段落はそのまま残す
+        if n > 1 && pos.offset == 0 && char_len(&p.runs) > 0 {
+            let mut rest = p.clone();
+            let lead = &clip.paras[n - 1].runs;
+            rest.runs = lead.iter().chain(&p.runs).cloned().collect();
+            marks_after_insert(&mut rest, 0, char_len(lead));
+            let mut with: Vec<Block> = clip.paras[..n - 1]
+                .iter()
+                .cloned()
+                .map(Block::Paragraph)
+                .collect();
+            with.push(Block::Paragraph(rest));
+            return self.run(Step::Body(pos.block, 1, with));
+        }
         let (head, mut tail) = divide_runs(&p.runs, pos.offset);
         keep_joined(&mut tail, &p.runs);
         let mut first = p.clone();
@@ -225,6 +239,12 @@ impl Editor {
             let last = char_len(&clip.paras[n - 1].runs);
             with.extend(clip.paras[1..].iter().cloned().map(Block::Paragraph));
             if let Some(Block::Paragraph(l)) = with.last_mut() {
+                // いた段落の後ろ半分は、その段落の書式のまま
+                if char_len(&tail) > 0 {
+                    l.style_id.clone_from(&p.style_id);
+                    l.numbering.clone_from(&p.numbering);
+                    l.props.clone_from(&p.props);
+                }
                 l.runs.extend(tail);
                 l.revisions = right
                     .into_iter()
