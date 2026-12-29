@@ -78,6 +78,41 @@ pub fn layout_slide(
     b.list
 }
 
+/// `layout_slide` と同じだが、文字のある図形は図形の枠で切る（表のセル用。枠からはみ出した字が
+/// 隣や上のセルに重ならない）。回転・グループは考えない。
+pub fn layout_slide_clipped(
+    slide: &model::Slide,
+    slide_size: (Emu, Emu),
+    fonts: &mut FontSystem,
+) -> DisplayList {
+    let size = Size {
+        width: pt(slide_size.0),
+        height: pt(slide_size.1),
+    };
+    let mut b = Builder::new(size);
+    for shape in &slide.shapes {
+        let text = matches!(&shape.kind, model::ShapeKind::Geometry(g) if g.text.is_some());
+        if text {
+            let r = shape.transform.rect;
+            let (x, y) = (pt(r.x), pt(r.y));
+            let (x1, y1) = (x + pt(r.width), y + pt(r.height));
+            let at = |x, y| Point { x, y };
+            b.push(DisplayItem::PushClip(Path(vec![
+                PathEl::MoveTo(at(x, y)),
+                PathEl::LineTo(at(x1, y)),
+                PathEl::LineTo(at(x1, y1)),
+                PathEl::LineTo(at(x, y1)),
+                PathEl::Close,
+            ])));
+        }
+        b.shape(shape, fonts);
+        if text {
+            b.push(DisplayItem::Pop);
+        }
+    }
+    b.list
+}
+
 pub(crate) struct Builder {
     pub(crate) list: DisplayList,
     font_ids: HashMap<(u64, u32), FontId>,

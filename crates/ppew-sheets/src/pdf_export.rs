@@ -6,7 +6,7 @@ use std::ops::Range;
 use ppew_core::display_list::{
     Affine, DisplayItem, DisplayList, FontId, ImageId, Paint, Path, PathEl, Point,
 };
-use ppew_core::layout::{FontSystem, layout_slide};
+use ppew_core::layout::{FontSystem, layout_slide_clipped};
 use ppew_core::model::{
     Align, Color, Emu, Fill, Geometry, Paragraph, Rect, Run, RunProps, Shape, ShapeKind, Slide,
     TextBody, Transform, VerticalAnchor,
@@ -16,8 +16,8 @@ use ppew_core::pdf::{PdfError, render_pdf};
 use crate::chart_render::{Body, ChartView, build_view, charts_extent, content_rect};
 use crate::grid::{Axis, CellSource, CellStyle};
 use crate::render_format::{
-    Align as RAlign, Merge, cell_extent, data_bar_span, fit_number, is_merge_hidden, overflow_cols,
-    resolve_align,
+    Align as RAlign, Merge, cell_extent, data_bar_span, fit_number, is_merge_hidden, line_h,
+    overflow_cols, resolve_align, text_lines, text_top,
 };
 
 /// 画面の 1px = 印刷の 0.75pt（96dpi → 72dpi）。
@@ -433,7 +433,11 @@ fn rect_shape(
     }
 }
 
-fn text_body(text: &str, numeric: bool, st: &CellStyle, k: f32) -> TextBody {
+/// `cell` はセルの（幅, 高さ）px。行の高さと縦の位置は画面と同じ決まりにする。
+fn text_body(text: &str, numeric: bool, st: &CellStyle, k: f32, cell: (f32, f32)) -> TextBody {
+    let size_px = st.size.unwrap_or(DEFAULT_PT / PX_PT);
+    let lines = text_lines(text, size_px, st.wrap, cell.0);
+    let top = text_top(st.valign, cell.1, lines as f32 * line_h(size_px));
     let size_pt = st.size.map_or(DEFAULT_PT, |s| s * PX_PT) * k;
     let ink = st.color.map_or(Color::BLACK, color);
     let align = match resolve_align(st.halign, numeric) {
@@ -444,12 +448,13 @@ fn text_body(text: &str, numeric: bool, st: &CellStyle, k: f32) -> TextBody {
     let inset = emu(3.0 * PX_PT * k);
     let font = st.font.as_deref().unwrap_or_default().to_string();
     TextBody {
-        insets: [inset, Emu(0), inset, Emu(0)],
-        anchor: VerticalAnchor::Bottom,
+        insets: [inset, emu(top * PX_PT * k), inset, Emu(0)],
+        anchor: VerticalAnchor::Top,
         wrap: st.wrap,
         paragraphs: vec![Paragraph {
             align,
             line_spacing: 1.0,
+            line_spacing_points: Some(emu(line_h(size_px) * PX_PT * k)),
             runs: vec![Run {
                 text: text.to_string(),
                 props: RunProps {
@@ -526,7 +531,7 @@ fn page_shapes(
             w = w.max(ca.start(c + span) - ca.start(c));
         }
         let (x, y) = (x_of(c), y_of(r));
-        let body = (!text.is_empty()).then(|| text_body(&text, number.is_some(), &st, k));
+        let body = (!text.is_empty()).then(|| text_body(&text, number.is_some(), &st, k, (cw, ch)));
         let cell = (x, y, w * kp, ch * kp);
         match &st.data_bar {
             // 塗り → バー → 文字の順に重ねる
@@ -761,7 +766,7 @@ pub fn export_with_charts(
             shapes,
             ..Slide::default()
         };
-        let mut list = layout_slide(&slide, size, fonts);
+        let mut list = layout_slide_clipped(&slide, size, fonts);
         own_dots(&mut list);
         draw_charts(&mut list, src, (r, c), charts, setup, k, dy);
         lists.push(list);
@@ -1247,7 +1252,7 @@ mod tests {
                 color: c,
                 ..CellStyle::default()
             };
-            text_body("x", false, &st, 1.0).paragraphs[0].runs[0]
+            text_body("x", false, &st, 1.0, (64.0, 20.0)).paragraphs[0].runs[0]
                 .props
                 .color
         };
@@ -1278,13 +1283,15 @@ mod tests {
             wrap: true,
             ..CellStyle::default()
         };
-        let b = text_body("x", false, &st, 0.5);
+        let b = text_body("x", false, &st, 0.5, (64.0, 40.0));
         assert_eq!(b.paragraphs[0].runs[0].props.size, 600); // 16px * 0.75 * 0.5 = 6pt
         let inset = emu(1.125); // 3px * 0.75 * 0.5
-        assert_eq!(b.insets, [inset, Emu(0), inset, Emu(0)]);
-        assert_eq!(b.anchor, VerticalAnchor::Bottom);
+        // 行の高さ 16px * 1.3 = 20.8px。下揃えは 40 - 20.8 = 19.2px 下げる（* 0.75 * 0.5）
+        assert_eq!(b.insets, [inset, emu(7.2), inset, Emu(0)]);
+        assert_eq!(b.paragraphs[0].line_spacing_points, Some(emu(7.8)));
+        assert_eq!(b.anchor, VerticalAnchor::Top);
         assert!(b.wrap);
-        let d = text_body("x", false, &CellStyle::default(), 0.5);
+        let d = text_body("x", false, &CellStyle::default(), 0.5, (64.0, 20.0));
         assert_eq!(d.paragraphs[0].runs[0].props.size, 550); // 既定 11pt * 0.5
         assert!(!d.wrap);
     }
