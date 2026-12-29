@@ -1132,6 +1132,52 @@ fn a_single_press_picks_the_table_cell() {
     assert_eq!(app.shapes(), shapes - 1);
 }
 
+/// 左端の列のマスを編集している間に列を続けて消しても、右端の列に飛ばない。行の挿入も同じ。
+#[test]
+fn repeated_table_actions_from_text_editing_stay_on_the_cell() {
+    let mut app = App::new("cell-edit-repeat");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 3, cols: 4 }, cx));
+    for (i, s) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        if i > 0 {
+            app.keys("tab");
+        }
+        app.typ(s);
+    }
+    app.keys("escape escape");
+    let table = app.shapes() - 1;
+    let rows = |app: &App| {
+        app.doc(|d| {
+            let ShapeKind::Table(t) = &d.slide().unwrap().shapes[table].kind else {
+                panic!("表ではない");
+            };
+            let text = |r: &ppew_core::model::TableRow| {
+                let cells = r.cells.iter().flat_map(|c| &c.text.paragraphs);
+                cells
+                    .flat_map(|p| &p.runs)
+                    .map(|r| r.text.clone())
+                    .collect::<String>()
+            };
+            t.rows.iter().map(text).collect::<Vec<_>>()
+        })
+    };
+    let first = app.inside(table, 0.1, 0.15);
+    app.double_click(first);
+    assert!(app.doc(|d| d.text.is_some()), "文字の編集に入る");
+    for want in ["bcd", "cd"] {
+        app.update(|v, _, cx| v.table_action(TableAction::DeleteColumns, cx));
+        assert_eq!(rows(&app)[0], want);
+    }
+    app.keys("secondary-z secondary-z");
+    let first = app.inside(table, 0.1, 0.15);
+    app.double_click(first);
+    for n in [4, 5] {
+        app.update(|v, _, cx| v.table_action(TableAction::InsertRowBelow, cx));
+        let rows = rows(&app);
+        assert_eq!((rows.len(), rows[0].as_str()), (n, "abcd"));
+        assert_eq!(rows[1], "", "{rows:?}");
+    }
+}
+
 /// 読み取り専用のファイルは ⌘S でも上書きしない（開いた後に印が付いても）。
 #[test]
 fn save_key_refuses_a_read_only_file() {
