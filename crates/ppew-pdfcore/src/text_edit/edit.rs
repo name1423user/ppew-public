@@ -782,6 +782,40 @@ fn margin_blocks(
     Ok(super::page_text_blocks(&pdf, page, limits)?)
 }
 
+/// `block` の向きを 0 に戻した座標にそろえる（座標は正の側へ寄せる）。`parts` の変換と大きさ、
+/// 同じ向きの `margins` も合わせるので、以後の処理は横書きのページと同じ。
+fn level(
+    block: &TextBlock,
+    margins: Vec<TextBlock>,
+    parts: &mut PageParts,
+) -> (TextBlock, Vec<TextBlock>) {
+    let turn = block.lines.first().map_or(0, |l| l.turn);
+    let (w, h) = (parts.width, parts.height);
+    let ((sx, sy), size) = match turn {
+        90 => ((0.0, w), (h, w)),
+        180 => ((w, h), (w, h)),
+        270 => ((h, 0.0), (h, w)),
+        _ => ((0.0, 0.0), (w, h)),
+    };
+    (parts.width, parts.height) = size;
+    parts.to_display = Affine::translate((sx, sy)) * super::unturn(turn) * parts.to_display;
+    let shift = |mut b: TextBlock| {
+        for l in &mut b.lines {
+            l.x0 += sx;
+            l.x1 += sx;
+            l.baseline += sy;
+            for c in &mut l.cells {
+                *c = (c.0 + sx, c.1 + sx);
+            }
+        }
+        b
+    };
+    let same = margins
+        .into_iter()
+        .filter(|b| b.lines.first().is_some_and(|l| l.turn == turn));
+    (shift(block.clone()), same.map(shift).collect())
+}
+
 /// 段落のいまの（太字, 揃え）。画面の切り替えの初めの状態に使う。
 pub fn block_style(
     data: &[u8],
@@ -790,7 +824,10 @@ pub fn block_style(
     limits: &Limits,
 ) -> Result<(bool, Align), SaveError> {
     let doc = open_lopdf(data, "", limits)?;
-    let parts = page_parts(data, &doc, page, limits)?;
+    let mut parts = page_parts(data, &doc, page, limits)?;
+    let around = margin_blocks(data, page, block, limits)?;
+    let (block, around) = level(block, around, &mut parts);
+    let block = &block;
     let (id, width) = (parts.id, parts.width);
     let hidden = hide(&parts.content, block, parts.to_display, |_, n| {
         Ok(vec![None; n])
@@ -799,7 +836,6 @@ pub fn block_style(
         .font
         .as_deref()
         .is_some_and(|n| face_of(&doc, id, n).0);
-    let around = margin_blocks(data, page, block, limits)?;
     let align = match (block.unit, block.lines.first()) {
         (EditUnit::SingleLine, Some(l)) if right_column(&around, l) => Align::Right,
         (EditUnit::SingleLine, _) => Align::Left,
@@ -985,13 +1021,18 @@ fn edit_inner(
         return Err(OpenError::TooLarge(Limit::TextChars).into());
     }
     let doc = open_lopdf(data, "", limits)?;
+    let mut parts = page_parts(data, &doc, page, limits)?;
+    let margins = margin_blocks(data, page, block, limits)?;
+    let (block, margins) = level(block, margins, &mut parts);
+    let block = &block;
+    let first = block.lines.first().ok_or(SaveError::Invalid)?;
     let PageParts {
         id,
         width,
         height,
         to_display,
         content: original,
-    } = page_parts(data, &doc, page, limits)?;
+    } = parts;
     let visible: String = new_text.chars().filter(|c| *c != '\n').collect();
     let font = embed_subset(
         FONT,
@@ -1064,7 +1105,6 @@ fn edit_inner(
         None => (font, family.to_string(), italic),
     };
     let skew = if italic { 0.21 } else { 0.0 };
-    let margins = margin_blocks(data, page, block, limits)?;
     let (found, left, right) = if single {
         let found = if right_column(&margins, first) {
             Align::Right
@@ -1236,6 +1276,7 @@ mod tests {
         TextBlock {
             unit: EditUnit::Paragraph,
             lines: vec![TextLine {
+                turn: 0,
                 text: "x".into(),
                 cells: Vec::new(),
                 x0: 50.0,

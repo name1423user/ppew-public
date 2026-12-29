@@ -171,15 +171,21 @@ pub(crate) fn hit(
         let w = (l.x1 - l.x0) / chars.len() as f64;
         (l.x0 + w * start as f64, l.x0 + w * (start + len) as f64)
     };
+    let [x0, y0, x1, y1] = l.display_rect([
+        x0,
+        l.baseline - 0.8 * l.font_size,
+        x1,
+        l.baseline + 0.2 * l.font_size,
+    ]);
     SearchHit {
         page,
         line: l.text.clone(),
         start,
         end: start + len,
         x0,
-        y0: l.baseline - 0.8 * l.font_size,
+        y0,
         x1,
-        y1: l.baseline + 0.2 * l.font_size,
+        y1,
     }
 }
 
@@ -195,6 +201,7 @@ mod tests {
     #[test]
     fn hit_rect_values() {
         let l = TextLine {
+            turn: 0,
             text: "abcd".into(),
             x0: 10.0,
             x1: 17.0,
@@ -216,6 +223,7 @@ mod tests {
     #[test]
     fn hit_uses_char_positions() {
         let l = TextLine {
+            turn: 0,
             text: "あab".into(),
             x0: 0.0,
             x1: 20.0,

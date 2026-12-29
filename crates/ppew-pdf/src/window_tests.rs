@@ -836,6 +836,62 @@ fn window_double_click_on_a_form_field_types_into_it() {
     assert!(win.read(|v| v.field == crate::Field::Form && v.form.active == Some(1)));
 }
 
+#[test]
+fn window_tab_confirmed_fields_are_autosaved_while_the_next_is_being_typed() {
+    let path = desk("tab-autosave").join("f.pdf");
+    std::fs::write(&path, form_pdf()).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    let at = on_page(&win, 100., 90.);
+    double_click(&mut win, at);
+    win.typ("new");
+    win.keys("tab");
+    assert!(win.read(|v| v.field == crate::Field::Form));
+    win.typ("half");
+    win.cx.executor().advance_clock(ppew_ui::files::DELAY * 2);
+    win.cx.run_until_parked();
+    let f =
+        ppew_pdfcore::form::read_form(&std::fs::read(&path).unwrap(), &Default::default()).unwrap();
+    assert_eq!(
+        (f.fields[0].value.as_str(), f.fields[1].value.as_str()),
+        ("oldnew", "")
+    );
+    // 打ちかけはそのまま続けられる。
+    assert!(win.read(|v| v.field == crate::Field::Form && v.form.edit.text() == "half"));
+}
+
+#[test]
+fn window_rotated_page_marks_and_copies_the_visible_text() {
+    let path = desk("rotated").join("f.pdf");
+    let content =
+        "BT /F1 24 Tf 50 250 Td (Title line) Tj ET BT /F1 12 Tf 50 200 Td (second row) Tj ET";
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Rotate 90 /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ]);
+    std::fs::write(&path, pdf).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    // 全部を選ぶと読む順で取れる。
+    win.keys("secondary-a");
+    win.cx.run_until_parked();
+    win.keys("secondary-c");
+    let copied = win.update(|_, _, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some("Title line\nsecond row"));
+    // 右に回った題名は、表示では右寄りを上から下へ読む（x = 250、y = 50 から）。
+    win.update(|app, _, _| app.annot.tool = Some(crate::annotate_ui::Tool::Marker));
+    let (from, to) = (on_page(&win, 256., 40.), on_page(&win, 256., 200.));
+    win.drag(from, to);
+    let rect = win.read(|v| v.annot.model.annotations[0].value.rect);
+    // 用紙の座標では題名の行（横長）。
+    assert!(
+        rect[0] < 52.0 && rect[2] > 130.0 && rect[1] > 240.0 && rect[3] < 275.0,
+        "{rect:?}"
+    );
+}
+
 /// パスワード `user` の暗号化 PDF（欄 `name` 1つ。pdfcore の encrypted_save.rs の作り方で作った R6）を開く。
 fn unlocked(path: &std::path::Path) -> Win<PdfApp> {
     let p = path.to_path_buf();

@@ -166,6 +166,9 @@ impl PdfApp {
         let mode = self.form_mode();
         let r = self.form.pick_choice(i, export, mode);
         self.form_report(r);
+        if r.is_ok() {
+            self.annot.status = self.form.choice_note(i);
+        }
         self.form.open_choice = None;
         cx.notify();
     }
@@ -190,7 +193,7 @@ impl PdfApp {
             return false;
         }
         self.form_flush();
-        self.annot.status = None;
+        self.annot.status = self.form.choice_note(i);
         cx.notify();
         true
     }

@@ -945,3 +945,40 @@ fn text_edit_right_aligned_number_keeps_its_right_edge() {
         EditResult::Overflow { .. }
     ));
 }
+
+#[test]
+fn text_edit_sideways_pages_keep_lines_reading_order_and_place() {
+    use ppew_pdfcore::search::{SearchOptions, search};
+    let l = Limits::default();
+    let text = fx::lines_at(50, 500, 12, 16, &P1);
+    // 中身は用紙に横書きのまま、ページだけ回す（「ページを右に回転」と同じ）。
+    for (turn, page) in [
+        (90, "/Rotate 90"),
+        (180, "/Rotate 180"),
+        (270, "/Rotate 270"),
+    ] {
+        let src = fx::page_with(&text, FONT, page);
+        let b = blocks(&src);
+        assert_eq!(b.len(), 1, "{page}");
+        assert_eq!(b[0].unit, EditUnit::Paragraph, "{page}");
+        assert_eq!(texts(&b[0]), P1, "{page}");
+        let line = &b[0].lines[0];
+        assert_eq!(line.turn, turn, "{page}");
+        // 検索の印は見えている向きに付く。
+        let pdf = open_hayro(src.clone(), "", &l).unwrap();
+        let h = &search(&pdf, "quick", &SearchOptions::default(), &l).unwrap()[0];
+        let (w, ht) = (h.x1 - h.x0, h.y1 - h.y0);
+        assert_eq!(w > ht, turn == 180, "{page}: {h:?}");
+        assert!(h.x0 >= 0.0 && h.y0 >= 0.0, "{page}: {h:?}");
+        let out = edit_block(&src, 0, &b[0], "xyz", &l).unwrap();
+        let after = blocks(&out);
+        assert_eq!(after.len(), 1, "{page}");
+        assert_eq!(texts(&after[0]), ["xyz"], "{page}");
+        let new = &after[0].lines[0];
+        assert_eq!(new.turn, turn, "{page}");
+        assert!(
+            (line.x0 - new.x0).abs() < 0.01 && (line.baseline - new.baseline).abs() < 0.01,
+            "{page}: {line:?} {new:?}"
+        );
+    }
+}

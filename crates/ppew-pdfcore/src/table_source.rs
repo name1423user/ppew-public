@@ -177,6 +177,8 @@ pub fn table_in_area(
     for l in page_text_blocks_with_invisible(pdf, index, limits)?
         .into_iter()
         .flat_map(|b| b.lines)
+        // shortcut: 横倒しの行は行の座標が違うので表にしない。要るときは表の範囲と罫線も向きを戻す。
+        .filter(|l| l.turn == 0)
     {
         let size = l.font_size as f32;
         let y = l.baseline as f32 - 0.35 * size;

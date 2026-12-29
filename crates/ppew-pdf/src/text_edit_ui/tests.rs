@@ -124,10 +124,10 @@ fn done_text_names_the_font_used() {
 }
 
 #[test]
-fn text_edit_ui_sideways_text_says_why() {
+fn text_edit_ui_slanted_text_says_why() {
     let dir = tmp_dir("text_edit_sideways");
     let path = dir.join("a.pdf");
-    let pdf = text_pdf("BT /F1 12 Tf 0 1 -1 0 300 300 Tm (Hello) Tj ET");
+    let pdf = text_pdf("BT /F1 12 Tf 0.866 0.5 -0.5 0.866 300 300 Tm (Hello) Tj ET");
     std::fs::write(&path, pdf).unwrap();
     let (_, b) = load(&path, 0).unwrap();
     let l = &b[0].lines[0];

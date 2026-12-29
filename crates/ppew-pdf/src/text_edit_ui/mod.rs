@@ -30,9 +30,9 @@ pub const PICK_HINT: &str = "文字の編集: 直したい段落を押してく�
 pub const NO_TEXT_HINT: &str = "そこには編集できる文字がありません";
 pub const UNAPPLIED_HINT: &str = "先に「適用」か「やめる」を押してください";
 pub const UNSUPPORTED_TEXT: &str = "この部分の文字は編集できません。元のファイルは変えていません";
-/// 画面で横向き・斜め・縦書きに見える文字（`cells` が空の行）。
+/// 斜め・縦書きの文字（`cells` が空の行）。横倒し・逆さの行は直せる。
 pub const SIDEWAYS_TEXT: &str =
-    "横向き・斜め・縦書きの文字は、まだ直せません。元のファイルは変えていません";
+    "斜め・縦書きの文字は、まだ直せません。元のファイルは変えていません";
 pub const UNREADABLE_TEXT: &str = "読み取れない文字があるので、この部分は編集できません";
 pub const SAVE_FIRST_TEXT: &str = if cfg!(target_os = "macos") {
     "未保存の変更があります。先に保存（⌘S）してから文字を編集してください"
@@ -77,6 +77,7 @@ pub fn hit(blocks: &[TextBlock], [x, y]: [f32; 2]) -> Option<usize> {
     let (x, y) = (f64::from(x), f64::from(y));
     blocks.iter().position(|b| {
         b.lines.iter().any(|l| {
+            let [x, y] = l.to_line([x, y]);
             x >= l.x0
                 && x <= l.x1
                 && y >= l.baseline - l.font_size

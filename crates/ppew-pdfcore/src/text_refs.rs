@@ -147,14 +147,17 @@ pub fn text_refs(pages: &[Vec<TextLine>]) -> Vec<TextRef> {
                 }
                 let h = hit(p, l, &chars, start, end - start);
                 let t = &pages[tp][tn];
+                let [_, top, _, bottom] = t.display_rect([
+                    t.x0,
+                    t.baseline - 0.8 * t.font_size,
+                    t.x1,
+                    t.baseline + 0.2 * t.font_size,
+                ]);
                 out.push(TextRef {
                     page: p,
                     rect: [h.x0, h.y0, h.x1, h.y1],
                     target_page: tp,
-                    target_y: [
-                        t.baseline - 0.8 * t.font_size,
-                        t.baseline + 0.2 * t.font_size,
-                    ],
+                    target_y: [top, bottom],
                     above: key.starts_with('図'),
                 });
             }
@@ -169,6 +172,7 @@ mod tests {
 
     fn line(text: &str, baseline: f64) -> TextLine {
         TextLine {
+            turn: 0,
             text: text.into(),
             x0: 0.0,
             x1: 10.0 * text.chars().count() as f64,
