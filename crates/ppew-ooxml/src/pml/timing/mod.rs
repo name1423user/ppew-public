@@ -364,8 +364,9 @@ pub(crate) fn effect(ctn: &Element, offset: u32) -> Option<Effect> {
         shape_id,
         class,
         kind,
-        delay_ms: offset.saturating_add(delay(ctn)).min(600_000),
-        duration_ms: duration.min(60_000),
+        // 丸めない。丸めると、別の動きを直して書き直したときに長さが変わる（323）
+        delay_ms: offset.saturating_add(delay(ctn)),
+        duration_ms: duration,
         start,
         motion_path,
         preset: preset_info,
@@ -596,6 +597,13 @@ mod tests {
             )))
             .is_empty()
         );
+    }
+
+    #[test]
+    fn long_delay_and_duration_are_not_rounded() {
+        let e = eff(3, 10, "entr", 0, "clickEffect", 4, 90_000);
+        let got = &animation(&slide(&click(&group(700_000, &e))))[0].effects[0];
+        assert_eq!((got.delay_ms, got.duration_ms), (700_000, 90_000));
     }
 
     #[test]
