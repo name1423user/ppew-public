@@ -1630,6 +1630,20 @@ fn right_click_on_a_shape_and_on_blank_paper() {
     assert_eq!(app.parts().len(), slides + 1);
 }
 
+/// 右クリックのメニューは Esc で閉じ、その後のキーが効く（209）。
+#[test]
+fn escape_closes_the_context_menu() {
+    let mut app = App::new("context-esc");
+    let count = app.shapes();
+    let p = app.inside(1, 0.5, 0.5);
+    app.right_click_at(p);
+    assert_eq!(app.menu(), Some(Menu::Context));
+    app.keys("escape");
+    assert_eq!(app.menu(), None);
+    app.keys("delete");
+    assert_eq!(app.shapes(), count - 1);
+}
+
 #[test]
 fn right_click_while_editing_text() {
     let mut app = App::new("context-text");
