@@ -10,18 +10,24 @@ use std::rc::Rc;
 use gpui::{
     Bounds, Context, ElementInputHandler, KeyDownEvent, Pixels, Window, canvas, div, prelude::*, px,
 };
-use ppew_core::edit::{Op, ShapeAddr};
-use ppew_slides::command_palette::Palette;
+use ppew_core::edit::{Format, Op, ShapeAddr};
+use ppew_slides::command_palette::{self, Command, Palette, TextCmd};
 use ppew_slides::find_replace::FindKey;
 use ppew_slides::inspector::{self, Field};
 use ppew_slides::ui::line_input::LineInput;
 
+use super::text::TextAction;
 use super::{Phase, Viewer, panel};
 use crate::theme;
+use ppew_slides::text_editing::Toggle;
 
 /// 開いている入力欄の用途。
 pub(super) enum LineTarget {
     Palette(Palette),
+    /// 道具の帯の文字の大きさ（pt）。文字の編集は抜けずに開き、選んだ文字に当てる。
+    Size {
+        now: String,
+    },
     /// 右パネルの数値の欄。開いたときの図形（スライドと番号）に当てる。
     Field {
         field: Field,
@@ -58,7 +64,8 @@ pub(super) struct Line {
 impl Viewer {
     /// 入力欄を開く（文字の編集中なら抜ける）。
     pub(super) fn open_line(&mut self, target: LineTarget, text: &str, cx: &mut Context<Self>) {
-        if self.editing() {
+        // 大きさの欄は、選んだ文字に当てるので編集を抜けない。
+        if self.editing() && !matches!(target, LineTarget::Size { .. }) {
             self.exit_text(cx);
         }
         // 別の欄に移るときは、打ちかけの数値を当ててから。
@@ -71,12 +78,28 @@ impl Viewer {
         ) {
             self.commit_field(cx);
         }
+        // 開いた時は全部を選ぶ（打てばそのまま置き換わる）。
+        let mut input = LineInput::new(text);
+        input.select_all();
         self.line = Some(Line {
             target,
-            input: LineInput::new(text),
+            input,
             bounds: Rc::default(),
         });
         self.line_changed(cx);
+    }
+
+    /// 大きさの欄を開く。文字を選んでいないときは理由を出す（大きくする・小さくするボタンと同じ）。
+    pub(super) fn open_size(&mut self, now: String, cx: &mut Context<Self>) {
+        let bold = Command::Text(TextCmd::Toggle(Toggle::Bold));
+        let why = self
+            .command_ctx()
+            .and_then(|c| command_palette::available(bold, &c).err());
+        if let Some(why) = why {
+            self.notify(why, false, cx);
+            return;
+        }
+        self.open_line(LineTarget::Size { now: now.clone() }, &now, cx);
     }
 
     pub(super) fn close_line(&mut self, cx: &mut Context<Self>) {
@@ -106,6 +129,7 @@ impl Viewer {
                 }
             }
             LineTarget::Field { .. }
+            | LineTarget::Size { .. }
             | LineTarget::Comment
             | LineTarget::Reply { .. }
             | LineTarget::CommentAuthor { .. } => {}
@@ -173,6 +197,7 @@ impl Viewer {
                     self.run_command(entry.command, window, cx);
                 }
             }
+            LineTarget::Size { .. } => self.commit_size(cx),
             LineTarget::Search => self.reader_next(!shift, cx),
             LineTarget::Find => self.find_key(FindKey::Next(!shift), cx),
             LineTarget::Replace => self.replace_one(cx),
@@ -183,6 +208,31 @@ impl Viewer {
                 self.add_reply(slide, comment, cx)
             }
             LineTarget::CommentAuthor { .. } => self.confirm_comment_author(cx),
+        }
+    }
+
+    /// 大きさの欄を当てて閉じる。空か変えていなければ何もしない。読めない値は理由を出して開いたまま。
+    fn commit_size(&mut self, cx: &mut Context<Self>) {
+        let Some(Line {
+            target: LineTarget::Size { now },
+            input,
+            ..
+        }) = &self.line
+        else {
+            return;
+        };
+        let text = input.committed();
+        if text.trim().is_empty() || text == *now {
+            self.close_line(cx);
+            return;
+        }
+        match inspector::parse_number(text.trim()).filter(|v| (1.0..=4000.0).contains(v)) {
+            Some(v) => {
+                self.close_line(cx);
+                let size = (v * 100.0).round() as u32;
+                self.text_action(TextAction::Set(Format::Size(size)), cx);
+            }
+            None => self.notify("文字の大きさは 1〜4000 の数にしてください", true, cx),
         }
     }
 

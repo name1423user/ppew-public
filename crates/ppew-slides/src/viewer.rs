@@ -1041,7 +1041,7 @@ impl Viewer {
             if matches!(
                 &self.line,
                 Some(line::Line {
-                    target: line::LineTarget::Field { .. },
+                    target: line::LineTarget::Field { .. } | line::LineTarget::Size { .. },
                     ..
                 })
             ) {

@@ -2050,3 +2050,31 @@ fn a_sheets_table_pastes_with_its_look_and_survives_reopening() {
     let run = &cell.text.paragraphs[0].runs[0];
     assert!(run.text == "売上" && run.props.bold);
 }
+
+#[test]
+fn size_box_in_the_toolbar_takes_typing() {
+    let mut app = App::new("size-box");
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    let old = app.text();
+    app.keys("secondary-a");
+    app.press("tb-size");
+    app.typ("20");
+    app.keys("enter");
+    assert_eq!((app.text(), app.last_run().props.size), (old.clone(), 2000));
+    // おかしい大きさは断り、Esc で欄をやめる。本文にも入らず、次のキーは本文へ戻る。
+    for bad in ["0", "abc", "99999999999"] {
+        app.press("tb-size");
+        app.typ(bad);
+        app.keys("enter");
+        assert!(
+            app.read(|v| v.line.is_some() && v.notice.is_some()),
+            "{bad}"
+        );
+        app.keys("escape");
+    }
+    assert_eq!((app.text(), app.last_run().props.size), (old.clone(), 2000));
+    app.keys("end");
+    app.typ("z");
+    assert_eq!(app.text(), format!("{old}z"));
+}
