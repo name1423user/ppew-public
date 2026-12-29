@@ -67,13 +67,16 @@ pub(super) fn parse_document_marks(
     let wrapped = &mut doc.body_wrapped;
     let mut take = |n: Node| {
         let i = body.len();
-        let inner = sdt_paragraphs(std::slice::from_ref(&n), part, &mut cx);
-        wrapped.extend(inner.into_iter().map(|(_, p)| (i, p)));
-        body.push(parse_block(i, &n, part, &mut cx));
         let source = Source {
             part: part.into(),
             index: i,
         };
+        // 段落の元の場所は `sdt` のブロックにする（`wrapped_after` がこれで引く）
+        if n.name == "sdt" {
+            let inner = paragraphs_in(&n, &source, &mut cx);
+            wrapped.extend(inner.into_iter().map(|p| (i, p)));
+        }
+        body.push(parse_block(i, &n, part, &mut cx));
         wrapped.extend(
             textbox_paragraphs(&n, &source, &mut cx)
                 .into_iter()
