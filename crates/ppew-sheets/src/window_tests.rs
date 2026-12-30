@@ -1989,3 +1989,27 @@ fn cell_editor_click_drag_and_alt_enter() {
         Some(0..3)
     );
 }
+
+/// 値の種類が多いフィルターの一覧は、つぶれずに送れる（行が欠けず、一覧の高さは 240 まで）。
+#[test]
+fn filter_value_list_keeps_row_height_with_many_values() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        for i in 0..40 {
+            b.state.sel = (i, 0);
+            b.begin_edit(Some(&format!("v{i:02}")));
+            b.commit_edit();
+        }
+        b.state.sel = (0, 0);
+        assert!(b.toggle_filter(), "{:?}", b.notice);
+        assert!(b.open_filter(1), "{:?}", b.notice);
+    });
+    w.update(|v, _, cx| {
+        v.panel.reveal(1280.0);
+        cx.notify();
+    });
+    let first = w.find("f-val-0").expect("一覧の行");
+    assert!(first.size.height >= px(16.0), "{first:?}");
+    let list = w.find("f-list").expect("一覧");
+    assert!(list.size.height <= px(240.0), "{list:?}");
+}
