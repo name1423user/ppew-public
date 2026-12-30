@@ -535,3 +535,22 @@ fn edit_newline_in_a_typed_value_turns_wrap_on() {
     wb.undo().unwrap();
     assert!(!wb.cell_style(0, 19, 0).wrap);
 }
+
+#[test]
+fn edit_typed_formula_mistakes_are_explained() {
+    let wb = open("preserve_parts.xlsx").1;
+    let why = |t: &str| wb.formula_error(0, 1, 1, t);
+    assert!(why("=1+").is_some_and(|m| m.contains("途中で")));
+    assert!(why("=SUM(").is_some());
+    assert!(why("=\"a\"&\"b").is_some_and(|m| m.contains('"')));
+    for ok in [
+        "=1+1",
+        "=SUM(A1:A3",
+        "=NOSUCH(1)",
+        "1+",
+        "=",
+        "=A1:A3*{1;2;3}",
+    ] {
+        assert_eq!(why(ok), None, "{ok}");
+    }
+}

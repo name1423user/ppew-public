@@ -983,6 +983,12 @@ impl Book {
             self.edit = None;
             return true;
         };
+        // 打ち間違えた式は黙って #ERROR! にせず、直させる。
+        let (row, col) = (at.0 as i32 + 1, at.1 as i32 + 1);
+        if let Ok(Some(m)) = doc.read(|wb, _| wb.formula_error(sheet as u32, row, col, &text)) {
+            self.notice = Some(m);
+            return false;
+        }
         let verdict = if check {
             // 入力規則の数式を計算する（D-083）。
             let (row, col) = (at.0 as i32 + 1, at.1 as i32 + 1);
@@ -3538,6 +3544,15 @@ mod tests {
         assert!(b.edit_newline());
         assert!(b.edit_paste("x\r\ny\r\n"));
         assert_eq!(b.formula_text(), "abc \nx\ny");
+    }
+
+    #[test]
+    fn cell_input_broken_formula_is_told_and_keeps_editing() {
+        let mut b = fixture_book("calc_basic.xlsx");
+        b.type_text(None, "=1+");
+        assert!(!b.commit_edit());
+        assert!(b.edit.is_some() && b.notice.is_some());
+        assert_eq!(b.src().input(0, 0), "10");
     }
 
     #[test]
