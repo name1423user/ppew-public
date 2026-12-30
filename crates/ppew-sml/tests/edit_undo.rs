@@ -554,3 +554,22 @@ fn edit_typed_formula_mistakes_are_explained() {
         assert_eq!(why(ok), None, "{ok}");
     }
 }
+
+#[test]
+fn edit_formula_auto_formats_are_japanese() {
+    let mut wb = open("preserve_parts.xlsx").1;
+    let cases = [
+        ("=TODAY()", "yyyy/m/d"),
+        ("=NOW()", "yyyy/m/d h:mm"),
+        ("=PMT(0.01,12,1000)", "\"¥\"#,##0;\"¥\"-#,##0"),
+        ("=1+1", "general"),
+    ];
+    for (i, (formula, want)) in cases.iter().enumerate() {
+        wb.set_input(0, 30 + i as i32, 2, formula).unwrap();
+        assert_eq!(
+            wb.cell_style(0, 29 + i as u32, 1).num_fmt,
+            *want,
+            "{formula}"
+        );
+    }
+}

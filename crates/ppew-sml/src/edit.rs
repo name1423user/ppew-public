@@ -895,6 +895,36 @@ fn date_or_time(s: &str, year: i32) -> Option<(f64, &'static str)> {
     Some((date + time, fmt))
 }
 
+/// IronCalc が式の結果に付ける米国式の表示形式（`new`）の日本式。通貨は金額を返す関数の式だけ
+/// （ドルのセルを参照した式の `$` は変えない）。
+fn japanese_auto_format(formula: &str, new: &str) -> Option<&'static str> {
+    const MONEY: [&str; 11] = [
+        "PMT(",
+        "FV(",
+        "NPER(",
+        "NPV(",
+        "SLN(",
+        "SYD(",
+        "DB(",
+        "DDB(",
+        "CUMIPMT(",
+        "CUMPRINC(",
+        "TBILLPRICE(",
+    ];
+    match new {
+        "m/d/yyyy" => Some("yyyy/m/d"),
+        "m/d/yyyy, h:mm AM/PM" => Some("yyyy/m/d h:mm"),
+        "$#,##0.00" => {
+            let upper = formula.to_ascii_uppercase();
+            MONEY
+                .iter()
+                .any(|f| upper.contains(f))
+                .then_some("\"¥\"#,##0;\"¥\"-#,##0")
+        }
+        _ => None,
+    }
+}
+
 /// 日本語入力の数値を IronCalc が読める形にする（Excel と同じく全角の数字も数値）。`¥`・「円」・
 /// 「△」は IronCalc が読まないので外して、打った形に見える表示形式を返す。数値でない入力はそのまま。
 pub(crate) fn japanese_number(text: &str) -> (String, Option<String>) {
@@ -1472,6 +1502,7 @@ impl Workbook {
             let set = catch_unwind(AssertUnwindSafe(|| {
                 let _date = model.date_scope();
                 let old = model.get_style_for_cell(pos.0, pos.1, pos.2)?.num_fmt;
+                let raw = text;
                 // 「文字列」の表示形式のセルは、打ったまま残す
                 let (text, fmt) = if old == "@" {
                     (text.to_string(), None)
@@ -1485,6 +1516,19 @@ impl Workbook {
                     let mut st = model.get_style_for_cell(pos.0, pos.1, pos.2)?;
                     st.alignment.get_or_insert_default().wrap_text = true;
                     model.set_cell_style(pos.0, pos.1, pos.2, &st)?;
+                }
+                // 式に付く形式は米国式なので、日本式にする（すでに形式のあるセルはそのまま）
+                if raw.starts_with('=') {
+                    let mut st = model.get_style_for_cell(pos.0, pos.1, pos.2)?;
+                    let auto = if old.eq_ignore_ascii_case("general") {
+                        japanese_auto_format(raw, &st.num_fmt)
+                    } else {
+                        Some(old.as_str())
+                    };
+                    if let Some(f) = auto.filter(|f| *f != st.num_fmt) {
+                        st.num_fmt = f.to_string();
+                        model.set_cell_style(pos.0, pos.1, pos.2, &st)?;
+                    }
                 }
                 // 日付・時刻は、すでに日付の形式があるセルなら、その形式を残す
                 if let Some(fmt) = fmt
