@@ -1,8 +1,0 @@
-# cargo audit の例外。理由と外す条件は docs/DECISIONS.md の D-213。
-[advisories]
-ignore = [
-    # zbus 5.19.0（直しは 6.9.0 以上）。固定した GPUI の下の部品が 5.x を使っていて上げられない。
-    # Linux 向けのビルドにだけ入り、Mac と Windows の製品には入らない。
-    # 外すとき: GPUI を上げるとき、または Linux 版を配る前。
-    "RUSTSEC-2026-0724",
-]
