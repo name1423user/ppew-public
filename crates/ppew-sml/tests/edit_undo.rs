@@ -522,3 +522,54 @@ fn format_edit_merge_whose_recalc_panics_restores_cells_and_merges() {
     assert_eq!(wb.cell_input(0, 1, 5), "=XNPV(1,2)");
     assert!(!wb.can_undo());
 }
+
+#[test]
+fn edit_newline_in_a_typed_value_turns_wrap_on() {
+    let mut wb = open("preserve_parts.xlsx").1;
+    wb.set_input(0, 20, 1, "上\n下").unwrap();
+    assert_eq!(wb.cell_input(0, 20, 1), "上\n下");
+    assert!(wb.cell_style(0, 19, 0).wrap);
+    wb.set_input(0, 20, 2, "=\"a\"&\n\"b\"").unwrap();
+    assert!(!wb.cell_style(0, 19, 1).wrap);
+    wb.undo().unwrap();
+    wb.undo().unwrap();
+    assert!(!wb.cell_style(0, 19, 0).wrap);
+}
+
+#[test]
+fn edit_typed_formula_mistakes_are_explained() {
+    let wb = open("preserve_parts.xlsx").1;
+    let why = |t: &str| wb.formula_error(0, 1, 1, t);
+    assert!(why("=1+").is_some_and(|m| m.contains("途中で")));
+    assert!(why("=SUM(").is_some());
+    assert!(why("=\"a\"&\"b").is_some_and(|m| m.contains('"')));
+    for ok in [
+        "=1+1",
+        "=SUM(A1:A3",
+        "=NOSUCH(1)",
+        "1+",
+        "=",
+        "=A1:A3*{1;2;3}",
+    ] {
+        assert_eq!(why(ok), None, "{ok}");
+    }
+}
+
+#[test]
+fn edit_formula_auto_formats_are_japanese() {
+    let mut wb = open("preserve_parts.xlsx").1;
+    let cases = [
+        ("=TODAY()", "yyyy/m/d"),
+        ("=NOW()", "yyyy/m/d h:mm"),
+        ("=PMT(0.01,12,1000)", "\"¥\"#,##0;\"¥\"-#,##0"),
+        ("=1+1", "general"),
+    ];
+    for (i, (formula, want)) in cases.iter().enumerate() {
+        wb.set_input(0, 30 + i as i32, 2, formula).unwrap();
+        assert_eq!(
+            wb.cell_style(0, 29 + i as u32, 1).num_fmt,
+            *want,
+            "{formula}"
+        );
+    }
+}

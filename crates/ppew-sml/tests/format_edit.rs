@@ -293,7 +293,10 @@ fn format_edit_merge_steps_undo_redo_keep_list_and_bytes() {
     }
     // 重なる結合は IronCalc と同じ文言で断り、履歴に積まない
     let e = wb.apply(merge((41, 2, 42, 3))).unwrap_err();
-    assert_eq!(e, "Range intersects the merged cell at row 40, column 1");
+    assert_eq!(
+        e,
+        "結合したマスと重なっています。先に結合を解除してください"
+    );
     wb.undo().unwrap();
     assert_eq!(wb.merges(0), states[6].0);
 }

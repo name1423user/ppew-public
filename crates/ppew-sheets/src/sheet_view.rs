@@ -3,13 +3,12 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
 
 use ppew_core::layout::FontSystem;
 use ppew_sml::{Applied, Edit, SaveTarget, Warning, Workbook};
 use ppew_ui::line_input::LineInput;
 
-use crate::formula_input::{self as fi, Run};
+use crate::formula_input as fi;
 use crate::grid::{CellSource, CellStyle, Frozen, GridState, HDR_H, HDR_W, Head, col_name};
 use crate::render_format::{self, Align};
 use crate::ui_layout::{self, Layout, READ_ERROR_TEXT, Rect, Selection, Whole};
@@ -242,6 +241,31 @@ pub struct CellEdit {
     menu: (String, usize, bool),
     /// 別のシートへ参照を選びに行ったときの、元のシートの表示（戻すときに使う）。
     home: Option<GridState>,
+    /// 編集中の Ctrl+Z・Ctrl+Y 用の控え（文字とカーソル）。
+    undo: Vec<LineInput>,
+    redo: Vec<LineInput>,
+}
+
+/// 編集中に戻せる回数。
+const EDIT_UNDO: usize = 200;
+
+/// 編集中の文字への操作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextOp {
+    All,
+    Copy,
+    Cut,
+    Undo,
+    Redo,
+}
+
+/// 編集中の文字の描き方（色つきの参照・選んだ範囲・カーソルのバイト位置）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditView {
+    pub text: String,
+    pub marks: Vec<(std::ops::Range<usize>, u32)>,
+    pub selection: Option<std::ops::Range<usize>>,
+    pub caret: usize,
 }
 
 /// 数式に入れた参照（`after` は入れた直後の文字。文字が変わったら続きの選択ではない）。
@@ -298,6 +322,37 @@ impl CellEdit {
         }
     }
 
+    /// 文字を変える前の控えを積む。変換中と、直前の控えと同じときは積まない。
+    fn checkpoint(&mut self) {
+        if self.input.is_composing()
+            || self
+                .undo
+                .last()
+                .is_some_and(|u| u.text() == self.input.text())
+        {
+            return;
+        }
+        if self.undo.len() >= EDIT_UNDO {
+            self.undo.remove(0);
+        }
+        self.undo.push(self.input.clone());
+        self.redo.clear();
+    }
+
+    fn step_history(&mut self, redo: bool) {
+        if self.input.is_composing() {
+            return;
+        }
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(prev) = from.pop() {
+            to.push(std::mem::replace(&mut self.input, prev));
+        }
+    }
+
     /// バイト範囲を置き換える（LineInput の範囲は UTF-16）。カーソルは入れた文字の後ろ。
     fn replace_bytes(&mut self, r: std::ops::Range<usize>, text: &str) {
         let u = self.input.utf16_of_byte(r.start)..self.input.utf16_of_byte(r.end);
@@ -329,9 +384,6 @@ pub const UNSUPPORTED_MARK: f32 = 6.0;
 pub fn unsupported_notice(n: usize) -> Option<String> {
     (n > 0).then(|| format!("{n} 個のセルの関数はまだ計算できません（保存済みの値を表示中）"))
 }
-
-/// 編集中のセルの枠の左端から文字の左端まで（枠 1・余白 4）。
-pub const TEXT_INSET: f32 = 5.0;
 
 /// 空のシートに出す「このシートは空です」の上端。
 pub const BLANK_NOTE_TOP: f32 = HDR_H + 60.0;
@@ -528,6 +580,20 @@ impl Book {
     /// シートを切り替える（範囲外は何もしない）。編集中なら先に確定し、確定できなければ切り替えない。
     /// 切り替えたら true。
     /// 数式の参照を選べる状態なら、確定せずに切り替える（別のシートの参照を選ぶ。Excel と同じ）。
+    /// 前（`back`）・次の見えるシートの番号。端なら None。
+    pub fn next_sheet(&self, back: bool) -> Option<usize> {
+        let shown = |&i: &usize| sheet_tabs::is_shown(&self.hidden, i);
+        if back {
+            (0..self.active).rev().find(shown)
+        } else {
+            (self.active + 1..self.sheets.len()).find(shown)
+        }
+    }
+
+    pub fn step_sheet(&mut self, back: bool) -> bool {
+        self.next_sheet(back).is_some_and(|i| self.switch(i))
+    }
+
     pub fn switch(&mut self, i: usize) -> bool {
         if i >= self.sheets.len() {
             return false;
@@ -769,6 +835,8 @@ impl Book {
             pick: None,
             menu: (String::new(), 0, false),
             home: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
         });
     }
 
@@ -795,6 +863,7 @@ impl Book {
             self.begin_edit(Some(""));
         }
         if let Some(e) = &mut self.edit {
+            e.checkpoint();
             e.input.replace(range, text);
         }
     }
@@ -822,7 +891,63 @@ impl Book {
             self.begin_edit(Some(""));
         }
         if let Some(e) = &mut self.edit {
+            e.checkpoint();
             e.input.set_marked(range, text);
+        }
+    }
+
+    /// 編集中の Alt+Enter: 改行を入れる。編集していなければ false。
+    pub fn edit_newline(&mut self) -> bool {
+        let Some(e) = self.edit.as_mut().filter(|e| !e.input.is_composing()) else {
+            return false;
+        };
+        e.checkpoint();
+        e.input.replace_multiline(None, "\n");
+        true
+    }
+
+    /// 編集中の貼り付け（改行は残し、末尾の改行は落とす）。編集していなければ false。
+    pub fn edit_paste(&mut self, text: &str) -> bool {
+        if self.ask.is_some() || self.field.is_some() || self.palette.is_some() {
+            return false;
+        }
+        let Some(e) = &mut self.edit else {
+            return false;
+        };
+        e.checkpoint();
+        let text = text.replace("\r\n", "\n");
+        e.input.replace_multiline(None, text.trim_end_matches('\n'));
+        true
+    }
+
+    /// 編集中の文字のコピー・切り取り。選んでいなければ None。
+    pub fn edit_copy(&mut self, cut: bool) -> Option<String> {
+        let e = self.edit.as_mut()?;
+        let r = e.input.selection()?;
+        let text = e.input.text().get(r)?.to_string();
+        if cut {
+            e.checkpoint();
+            e.input.backspace();
+        }
+        Some(text)
+    }
+
+    /// 編集中の文字の上を押した（`byte` はその位置）。2回以上で語を選び、Shift で広げる。
+    pub fn edit_press(&mut self, byte: usize, shift: bool, clicks: usize) {
+        if let Some(e) = &mut self.edit {
+            e.mode = EditMode::InText;
+            match clicks {
+                _ if shift => e.input.drag_to(byte),
+                0 | 1 => e.input.set_cursor_byte(byte),
+                _ => e.input.select_word(byte),
+            }
+        }
+    }
+
+    /// 編集中の文字の上をドラッグした。
+    pub fn edit_drag(&mut self, byte: usize) {
+        if let Some(e) = &mut self.edit {
+            e.input.drag_to(byte);
         }
     }
 
@@ -858,6 +983,12 @@ impl Book {
             self.edit = None;
             return true;
         };
+        // 打ち間違えた式は黙って #ERROR! にせず、直させる。
+        let (row, col) = (at.0 as i32 + 1, at.1 as i32 + 1);
+        if let Ok(Some(m)) = doc.read(|wb, _| wb.formula_error(sheet as u32, row, col, &text)) {
+            self.notice = Some(m);
+            return false;
+        }
         let verdict = if check {
             // 入力規則の数式を計算する（D-083）。
             let (row, col) = (at.0 as i32 + 1, at.1 as i32 + 1);
@@ -1126,15 +1257,19 @@ impl Book {
             .collect()
     }
 
-    /// 編集中の文字の色つきの断片（カーソルを含む）。編集していなければ None。
-    pub fn edit_runs(&self) -> Option<Vec<Run>> {
+    /// 編集中の文字の描き方。編集していなければ None。
+    pub fn edit_view(&self) -> Option<EditView> {
         let e = self.edit.as_ref()?;
-        let marks: Vec<_> = self
-            .ref_marks()
-            .into_iter()
-            .map(|(r, c, _)| (r.span, c))
-            .collect();
-        Some(fi::runs(e.input.text(), Some(e.input.cursor()), &marks))
+        Some(EditView {
+            text: e.input.text().to_string(),
+            marks: self
+                .ref_marks()
+                .into_iter()
+                .map(|(r, c, _)| (r.span, c))
+                .collect(),
+            selection: e.input.selection(),
+            caret: e.input.cursor(),
+        })
     }
 
     /// Delete（編集していない）: 選んだセル（範囲なら全部）を空にする。もともと空のセルは触らない。
@@ -1293,11 +1428,13 @@ impl Book {
             }
             CellKey::Backspace => {
                 if let Some(e) = &mut self.edit {
+                    e.checkpoint();
                     e.input.backspace();
                 }
             }
             CellKey::Delete => {
                 if let Some(e) = &mut self.edit {
+                    e.checkpoint();
                     e.input.delete();
                 }
             }
@@ -1308,6 +1445,28 @@ impl Book {
                         Caret::Right => e.input.move_right(),
                         Caret::Home => e.input.home(),
                         Caret::End => e.input.end(),
+                    }
+                }
+            }
+            CellKey::Select(m) => {
+                if let Some(e) = &mut self.edit {
+                    let key = match m {
+                        Caret::Left => "left",
+                        Caret::Right => "right",
+                        Caret::Home => "home",
+                        Caret::End => "end",
+                    };
+                    e.input.move_key(key, true);
+                }
+            }
+            CellKey::Text(op) => {
+                if let Some(e) = &mut self.edit {
+                    match op {
+                        TextOp::All => e.input.select_all(),
+                        TextOp::Undo => e.step_history(false),
+                        TextOp::Redo => e.step_history(true),
+                        // クリップボードに書くので main が Book::edit_copy を呼ぶ。
+                        TextOp::Copy | TextOp::Cut => {}
                     }
                 }
             }
@@ -1351,8 +1510,11 @@ impl Book {
             CellKey::FillRight => {
                 self.fill_copy(false);
             }
+            CellKey::Sheet { back } => {
+                self.step_sheet(back);
+            }
             // クリップボードを読み書きするので Book::clip_key で扱う。
-            CellKey::Copy { .. } | CellKey::Paste | CellKey::Ignore => {}
+            CellKey::Copy { .. } | CellKey::Paste => {}
         }
     }
 
@@ -1402,6 +1564,7 @@ impl Book {
     /// 選択を動かしてよければ true（同じセルを押した・確定できなかったときは false）。
     pub fn click_cell(&mut self, at: (usize, usize), clicks: usize) -> bool {
         let active = self.active;
+        let at = self.src().merge_at(at.0, at.1).map_or(at, |m| (m.r0, m.c0));
         if self
             .edit
             .as_ref()
@@ -1699,18 +1862,6 @@ impl Book {
         ))
     }
 
-    /// 編集中のセルの文字の左端（ウィンドウの座標）・文字の大きさ・字体。点からカーソルの位置を引くのに使う。
-    pub fn edit_text_origin(&self, l: &Layout) -> Option<(f32, f32, Option<Arc<str>>)> {
-        let (x, ..) = self.edit_bounds(l)?;
-        let (r, c) = self.edit.as_ref()?.at;
-        let st = self.src().style(r, c);
-        Some((
-            x + TEXT_INSET * l.zoom,
-            st.size.unwrap_or(12.0) * l.zoom,
-            st.font,
-        ))
-    }
-
     /// 表示中のシートにデータのセルが 1 つも無い（使用範囲で判定）。
     pub fn is_blank(&self) -> bool {
         self.src().used() == (0, 0)
@@ -1890,8 +2041,10 @@ pub enum CellKey {
     },
     /// F4: カーソルのある参照の $ を切り替える。
     Abs,
-    /// 受け取って何もしない（編集中の元に戻す）。
-    Ignore,
+    /// 編集中の Shift+←→・Home・End: 文字を選びながら動かす。
+    Select(Caret),
+    /// 編集中の ⌘A・⌘C・⌘X・⌘Z・⌘Y: 文字の操作。
+    Text(TextOp),
     /// ⌘C・⌘X（`cut`）: 選んだ範囲をコピー・切り取りする。
     Copy {
         cut: bool,
@@ -1904,6 +2057,10 @@ pub enum CellKey {
     FillDown,
     /// ⌘R: 右へコピー。
     FillRight,
+    /// ⌘/Ctrl+PageUp・PageDown: 前・次のシート。
+    Sheet {
+        back: bool,
+    },
 }
 
 /// キー → 操作。None は表で扱わない（文字は入力の経路へ流す）。
@@ -1923,8 +2080,15 @@ pub fn cell_key(
         let extend = shift;
         let jump = |dr, dc| Some(CellKey::Jump { dr, dc, extend });
         return match key {
-            "z" | "y" if editing.is_some() => Some(CellKey::Ignore),
-            // 編集中の ⌘C・⌘X・⌘V は範囲ではなく入力の文字の話なので、表では扱わない。
+            "pageup" | "pagedown" => Some(CellKey::Sheet {
+                back: key == "pageup",
+            }),
+            "a" if editing.is_some() => Some(CellKey::Text(TextOp::All)),
+            "c" if editing.is_some() => Some(CellKey::Text(TextOp::Copy)),
+            "x" if editing.is_some() => Some(CellKey::Text(TextOp::Cut)),
+            "z" if editing.is_some() && !shift => Some(CellKey::Text(TextOp::Undo)),
+            "z" | "y" if editing.is_some() => Some(CellKey::Text(TextOp::Redo)),
+            // 編集中の ⌘V は main が入力の文字に貼る。表では扱わない。
             _ if editing.is_some() => None,
             "up" => jump(-1, 0),
             "down" => jump(1, 0),
@@ -1957,6 +2121,14 @@ pub fn cell_key(
         "right" => Some((0, 1)),
         _ => None,
     };
+    if shift && editing == Some(EditMode::InText) {
+        if key == "left" {
+            return Some(CellKey::Select(Caret::Left));
+        }
+        if key == "right" {
+            return Some(CellKey::Select(Caret::Right));
+        }
+    }
     if let Some((dr, dc)) = arrow {
         return Some(match editing {
             None => CellKey::Move {
@@ -2001,6 +2173,8 @@ pub fn cell_key(
         "f4" if editing => CellKey::Abs,
         "backspace" if editing => CellKey::Backspace,
         "backspace" => CellKey::Retype,
+        "home" if editing && shift => CellKey::Select(Caret::Home),
+        "end" if editing && shift => CellKey::Select(Caret::End),
         "home" if editing => CellKey::Caret(Caret::Home),
         "end" if editing => CellKey::Caret(Caret::End),
         "delete" if editing => CellKey::Delete,
@@ -2913,7 +3087,7 @@ mod tests {
         assert_eq!(k("x", false, t), None);
         // F2 の編集: ←→ は文字の中のカーソル、↑↓ は Book へ（関数の候補だけ動かす）。
         assert_eq!(k("left", false, f), Some(Caret(super::Caret::Left)));
-        assert_eq!(k("right", true, f), Some(Caret(super::Caret::Right)));
+        assert_eq!(k("right", true, f), Some(Select(super::Caret::Right)));
         assert_eq!(k("down", false, f), arrow(1, 0, false));
         assert_eq!(k("up", false, f), arrow(-1, 0, false));
         // F4 は編集中だけ。
@@ -2929,12 +3103,18 @@ mod tests {
         let to = crate::sheet_view::Goto::RowStart;
         assert_eq!(k("home", false, None), Some(Goto { to, extend: false }));
         assert_eq!(k("end", false, None), None);
-        // ⌘Z・⌘⇧Z・Ctrl+Y。編集中は受けて何もしない。
+        // ⌘Z・⌘⇧Z・Ctrl+Y。編集中は打った文字を戻す。
         assert_eq!(cell_key("z", false, true, None, false), Some(Undo));
         assert_eq!(cell_key("z", true, true, None, false), Some(Redo));
         assert_eq!(cell_key("y", false, true, None, false), Some(Redo));
-        assert_eq!(cell_key("z", false, true, t, false), Some(Ignore));
-        assert_eq!(cell_key("y", false, true, f, false), Some(Ignore));
+        assert_eq!(
+            cell_key("z", false, true, t, false),
+            Some(Text(TextOp::Undo))
+        );
+        assert_eq!(
+            cell_key("y", false, true, f, false),
+            Some(Text(TextOp::Redo))
+        );
         assert_eq!(cell_key("a", false, true, None, false), Some(SelectAll));
         // 変換中は Enter・Esc も IME に任せる。
         assert_eq!(cell_key("enter", false, false, t, true), None);
@@ -3023,6 +3203,14 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_page_keys_step_through_sheets() {
+        use CellKey::Sheet;
+        let k = |key| cell_key(key, false, true, None, false);
+        assert_eq!(k("pagedown"), Some(Sheet { back: false }));
+        assert_eq!(k("pageup"), Some(Sheet { back: true }));
+    }
+
+    #[test]
     fn cell_input_enter_tab_targets_and_sheet_edges() {
         let mut b = fixture_book("calc_basic.xlsx");
         b.type_text(None, "1");
@@ -3067,13 +3255,13 @@ mod tests {
         press(&mut b, "enter", false);
         let undo = cell_key("z", false, true, None, false);
         let redo = cell_key("z", true, true, None, false);
-        b.key(undo.unwrap_or(CellKey::Ignore), VP);
+        b.key(undo.unwrap_or(CellKey::Cancel), VP);
         assert_eq!(
             (b.src().value(0, 0), b.src().value(1, 0)),
             ("10".into(), "13".into())
         );
         assert!(!can_undo(&b));
-        b.key(redo.unwrap_or(CellKey::Ignore), VP);
+        b.key(redo.unwrap_or(CellKey::Cancel), VP);
         assert_eq!(
             (b.src().value(0, 0), b.src().value(1, 0)),
             ("20".into(), "23".into())
@@ -3326,29 +3514,45 @@ mod tests {
     }
 
     #[test]
-    fn cell_input_split_caret_and_text_origin() {
-        use crate::formula_input::{Run, runs};
-        let t = |s: &str| Run::Text(s.into(), None);
-        assert_eq!(
-            runs("あいう", Some(3), &[]),
-            [t("あ"), Run::Caret, t("いう")]
-        );
-        assert_eq!(runs("あいう", Some(2), &[]), [t("あいう"), Run::Caret]); // 文字の途中
-        assert_eq!(runs("ab", Some(7), &[]), [t("ab"), Run::Caret]);
+    fn cell_input_select_copy_undo_newline_in_editor() {
         let mut b = fixture_book("calc_basic.xlsx");
-        let l = Layout {
-            zoom: 1.0,
-            covered: 0.0,
-            grid_origin: (10.0, 68.0),
-            grid_size: (500.0, 400.0),
-        };
-        assert_eq!(b.edit_text_origin(&l), None);
-        b.state.sel = (0, 1);
-        b.state.scroll = (3.0, 0.0);
+        let t = Some(EditMode::InText);
+        b.state.sel = (5, 0);
+        b.begin_edit(Some(""));
         b.begin_edit(None);
-        let (x, size, _) = b.edit_text_origin(&l).unwrap_or_else(|| panic!("編集中"));
-        assert_eq!(x, 10.0 + HDR_W + 64.0 - 3.0 + TEXT_INSET);
-        assert_eq!(size, b.src().style(0, 1).size.unwrap_or(12.0));
+        b.type_text(None, "abc def");
+        let key = |b: &mut Book, k: &str, shift: bool, secondary: bool| {
+            let k = cell_key(k, shift, secondary, t, false).unwrap_or_else(|| panic!("{k}"));
+            b.key(k, VP);
+        };
+        key(&mut b, "left", true, false);
+        key(&mut b, "left", true, false);
+        assert_eq!(b.edit_copy(false).as_deref(), Some("ef"));
+        assert_eq!(b.edit_copy(true).as_deref(), Some("ef"));
+        assert_eq!(b.formula_text(), "abc d");
+        key(&mut b, "z", false, true);
+        assert_eq!(b.formula_text(), "abc def");
+        key(&mut b, "y", false, true);
+        assert_eq!(b.formula_text(), "abc d");
+        key(&mut b, "a", false, true);
+        assert_eq!(b.edit_view().and_then(|v| v.selection), Some(0..5));
+        b.edit_press(1, false, 2);
+        assert_eq!(b.edit_view().and_then(|v| v.selection), Some(0..3));
+        b.edit_press(4, false, 1);
+        b.edit_drag(5);
+        assert_eq!(b.edit_copy(false).as_deref(), Some("d"));
+        assert!(b.edit_newline());
+        assert!(b.edit_paste("x\r\ny\r\n"));
+        assert_eq!(b.formula_text(), "abc \nx\ny");
+    }
+
+    #[test]
+    fn cell_input_broken_formula_is_told_and_keeps_editing() {
+        let mut b = fixture_book("calc_basic.xlsx");
+        b.type_text(None, "=1+");
+        assert!(!b.commit_edit());
+        assert!(b.edit.is_some() && b.notice.is_some());
+        assert_eq!(b.src().input(0, 0), "10");
     }
 
     #[test]
@@ -3933,16 +4137,16 @@ mod tests {
                 (HDR_W, HDR_H, 2.0 * cw, 2.0 * rh, c[0]),
             ]
         );
-        let runs = b.edit_runs().unwrap_or_default();
-        assert_eq!(runs[1], Run::Text("A1:B2".into(), Some(c[0])));
-        assert_eq!(runs.last(), Some(&Run::Caret));
+        let v = b.edit_view().unwrap_or_else(|| panic!("編集中"));
+        assert_eq!(v.marks[0], (1..6, c[0]));
+        assert_eq!(v.caret, v.text.len());
         // 表の外・見えない参照は描かない。
         b.cancel_edit();
         b.type_text(None, "=Z999+A1");
         assert_eq!(b.plan(VP).ref_boxes.len(), 1);
-        assert_eq!(b.edit_runs().map(|r| r.len()), Some(5));
+        assert_eq!(b.edit_view().map(|v| v.marks.len()), Some(2));
         b.cancel_edit();
-        assert_eq!(b.edit_runs(), None);
+        assert_eq!(b.edit_view(), None);
         assert!(b.plan(VP).ref_boxes.is_empty());
     }
 

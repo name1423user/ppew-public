@@ -193,6 +193,55 @@ fn children(node: &Node) -> Vec<&Node> {
     }
 }
 
+impl Workbook {
+    /// 打った式（`=` で始まる）が式として読めないときの説明。読める・式でない・「文字列」の書式のセルは None。
+    /// 行・列は 1 始まり。閉じかっこ1つの抜けは IronCalc が補うので誤りにしない。
+    pub fn formula_error(&self, sheet: u32, row: i32, col: i32, text: &str) -> Option<String> {
+        let body = text.strip_prefix('=').filter(|b| !b.is_empty())?;
+        // 長すぎる・深すぎる式の断りは、入れる側（apply）がする。
+        if crate::check_formula(text, &Default::default()).is_err()
+            || self
+                .model
+                .get_style_for_cell(sheet, row, col)
+                .is_ok_and(|s| s.num_fmt == "@")
+        {
+            return None;
+        }
+        let ctx = CellReferenceRC {
+            sheet: self.model.workbook.worksheet(sheet).ok()?.get_name(),
+            row,
+            column: col,
+        };
+        // `=SUM(` は閉じを足すと引数の無い式になって #ERROR! になるので、足りないうちは誤りにする。
+        let no_args = body.trim_end().strip_suffix('(').is_some_and(|head| {
+            let name = head
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+                .next()
+                .unwrap_or_default();
+            crate::function(name).is_some_and(|f| f.min_args() > 0)
+        });
+        let parsed = crate::on_calc_stack(|| {
+            let mut parser = Names::new(&self.model).parser?;
+            let Node::ParseErrorKind { position, .. } = parser.parse(body, &ctx) else {
+                return None;
+            };
+            match parser.parse(&format!("{body})"), &ctx) {
+                Node::ParseErrorKind { .. } => Some(position),
+                _ => no_args.then_some(position),
+            }
+        });
+        let at = parsed.ok().flatten()?;
+        Some(if !body.matches('"').count().is_multiple_of(2) {
+            "式の文字列の \" が閉じていません".to_string()
+        } else if at >= body.chars().count() {
+            "式が途中で終わっています。演算子の後ろと閉じかっこを確かめてください".to_string()
+        } else {
+            // 先頭の = も数える
+            format!("式の {} 文字目の辺りがおかしいです", at + 2)
+        })
+    }
+}
+
 /// 名前の定義を読む器。
 struct Names {
     parser: Option<Parser<'static>>,

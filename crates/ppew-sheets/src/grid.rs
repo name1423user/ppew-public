@@ -233,8 +233,16 @@ impl GridState {
         if src.rows() == 0 || src.cols() == 0 {
             return;
         }
-        let r = step_shown(src.row_axis(), self.sel.0, dr, src.rows());
-        let c = step_shown(src.col_axis(), self.sel.1, dc, src.cols());
+        // 結合のマスからは、結合の端の次へ出る
+        let (mut row, mut col) = self.sel;
+        if let Some(m) = src.merge_at(row, col) {
+            (row, col) = (
+                if dr > 0 { m.r1 } else { row },
+                if dc > 0 { m.c1 } else { col },
+            );
+        }
+        let r = step_shown(src.row_axis(), row, dr, src.rows());
+        let c = step_shown(src.col_axis(), col, dc, src.cols());
         self.select(r, c, src, viewport, fz);
     }
 
@@ -250,6 +258,8 @@ impl GridState {
         if r >= src.rows() || c >= src.cols() {
             return;
         }
+        // 結合の中は、左上のマスを選ぶ（中身はそこにだけ入る）
+        let (r, c) = src.merge_at(r, c).map_or((r, c), |m| (m.r0, m.c0));
         self.sel = (r, c);
         let (bw, bh) = Self::body(viewport);
         let (ra, ca) = (src.row_axis(), src.col_axis());
@@ -407,20 +417,33 @@ pub struct DemoSource {
     pub cols: usize,
     ra: Axis,
     ca: Axis,
+    #[cfg(test)]
+    merged: Vec<crate::render_format::Merge>,
 }
 
 impl DemoSource {
+    #[cfg(test)]
+    fn merge(&mut self, m: crate::render_format::Merge) {
+        self.merged.push(m);
+    }
+
     pub fn new(rows: usize, cols: usize) -> Self {
         Self {
             rows,
             cols,
             ra: Axis::new(rows, ROW_H, &[]),
             ca: Axis::new(cols, COL_W, &[]),
+            #[cfg(test)]
+            merged: Vec::new(),
         }
     }
 }
 
 impl CellSource for DemoSource {
+    #[cfg(test)]
+    fn merges(&self) -> &[crate::render_format::Merge] {
+        &self.merged
+    }
     fn rows(&self) -> usize {
         self.rows
     }
@@ -689,6 +712,26 @@ mod tests {
             g.move_sel(1, 1, &empty, VP, (0, 0));
             assert_eq!(g.sel, (0, 0));
         }
+    }
+
+    #[test]
+    fn selection_skips_over_merged_cells() {
+        use crate::render_format::Merge;
+        let mut s = src();
+        s.merge(Merge {
+            r0: 1,
+            c0: 1,
+            r1: 3,
+            c1: 2,
+        });
+        let mut g = GridState::new();
+        g.select(2, 2, &s, VP, (0, 0));
+        assert_eq!(g.sel, (1, 1));
+        g.move_sel(1, 0, &s, VP, (0, 0));
+        assert_eq!(g.sel, (4, 1));
+        g.select(1, 1, &s, VP, (0, 0));
+        g.move_sel(0, 1, &s, VP, (0, 0));
+        assert_eq!(g.sel, (1, 3));
     }
 
     #[test]

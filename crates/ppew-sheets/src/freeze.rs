@@ -4,9 +4,11 @@
 
 use ppew_sml::Edit;
 
-use crate::grid::Frozen;
+use crate::grid::{Frozen, HDR_H, HDR_W};
 use crate::sheet_view::Book;
 use crate::ui_layout::Whole;
+
+const TOO_BIG: &str = "固定する行・列が画面に収まりません。固定は1行目・A列から数えるので、上の方のセルを選んでください";
 
 impl Book {
     /// 表示中のシートで固定した行・列の数（表の大きさに収める）。計算のモデルが無ければ (0, 0)。
@@ -46,6 +48,16 @@ impl Book {
     /// 選択セルの上と左を固定する。固定したら true。
     pub fn freeze_here(&mut self, vp: (f32, f32)) -> bool {
         let t = self.freeze_target();
+        // 固定は1行目・A 列から数える（途中からの固定は持たない）。固定した分で窓が埋まると下や右が
+        // 見えなくなるので、固定の外に1行・1列が残らないときは断る。
+        let src = self.src();
+        let (ra, ca) = (src.row_axis(), src.col_axis());
+        let too_tall = t.0 > 0 && HDR_H + ra.start(t.0) + ra.size(t.0) > vp.1;
+        let too_wide = t.1 > 0 && HDR_W + ca.start(t.1) + ca.size(t.1) > vp.0;
+        if too_tall || too_wide {
+            self.notice = Some(TOO_BIG.to_string());
+            return false;
+        }
         self.set_freeze(t, vp)
     }
 
@@ -93,7 +105,7 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::{Axis, COL_W, CellSource, CellStyle, GridState, HDR_H, HDR_W, Head, ROW_H};
+    use crate::grid::{Axis, COL_W, CellSource, CellStyle, GridState, Head, ROW_H};
     use crate::sheet_view::{load, plan_grid};
     use crate::ui_layout::Rect;
     use std::path::Path;
@@ -335,5 +347,21 @@ mod tests {
         // 見出しで列を選ぶと、動く側の端は見えている先頭の行（固定があれば 1 行目）。
         b.click_head(Head::Col(6), false);
         assert_eq!(b.state.sel, (0, 6));
+    }
+
+    #[test]
+    fn freeze_refuses_what_would_fill_the_window() {
+        let mut b = book("calc_basic.xlsx");
+        b.state.sel = (40, 0);
+        assert!(!b.freeze_here(VP));
+        assert!(
+            b.notice
+                .as_deref()
+                .is_some_and(|m| m.contains("収まりません"))
+        );
+        assert_eq!(b.panes(), (0, 0));
+        b.state.sel = (2, 0);
+        assert!(b.freeze_here(VP), "{:?}", b.notice);
+        assert_eq!(b.panes(), (2, 0));
     }
 }

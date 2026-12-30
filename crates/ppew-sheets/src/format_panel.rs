@@ -1423,8 +1423,10 @@ mod tests {
         // 中身のあるセルが2つ以上（A1:B1）の結合は断られる。
         select(&mut b, (0, 0), (0, 1));
         assert!(!b.run_format(&FormatCmd::Merge));
-        let n = b.notice.clone().unwrap_or_default();
-        assert!(!n.is_empty());
+        assert_eq!(
+            b.notice.as_deref(),
+            Some("中身のあるマスが2つ以上あるので、結合できません")
+        );
         assert!(b.src().merges().iter().all(|m| m.r0 != 0));
         // フォント名 32 文字は断られる（31 文字までは通る）。
         b.notice = None;

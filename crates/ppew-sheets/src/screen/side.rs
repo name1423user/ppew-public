@@ -1,7 +1,7 @@
 //! 右の欄の中身（選んだ物の設定だけ）。道具バーにある操作はここに置かない。
 // mutants: untested — GPUI の要素の組み立て（各欄の決まりはそれぞれのモジュールでテスト済み）
 
-use gpui::{Context, MouseButton, div, prelude::*, px};
+use gpui::{Context, ListSizingBehavior, MouseButton, div, prelude::*, px, uniform_list};
 
 use crate::*;
 
@@ -1282,7 +1282,7 @@ impl SheetsApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         use format_panel::Field;
-        use sort_filter::{FILTER_LIST_SHOWN, FilterMode, NumOp, TextOp};
+        use sort_filter::{FilterMode, NumOp, TextOp};
         let kind = |b: &mut Book, m: FilterMode| b.with_filter(|p| p.set_kind(m));
         let mut sec = div()
             .flex()
@@ -1341,38 +1341,54 @@ impl SheetsApp {
                             cx,
                         )),
                 );
-                let mut list = div()
-                    .id("f-list")
-                    .flex()
-                    .flex_col()
+                // 値が多くても読めて送れるよう、見えている行だけを作る一覧にする。
+                let rows = p.values.len() + usize::from(p.has_blanks);
+                sec = sec.child(if rows == 0 {
+                    panel::hint("値がありません").into_any_element()
+                } else {
+                    uniform_list(
+                        "f-list",
+                        rows,
+                        cx.processor(|v: &mut Self, range: std::ops::Range<usize>, _, cx| {
+                            let Phase::Ready(b) = &v.phase else {
+                                return Vec::new();
+                            };
+                            let Some(p) = &b.filter else {
+                                return Vec::new();
+                            };
+                            let rows: Vec<_> = range
+                                .map(|i| (i, p.values.get(i).cloned(), p.blanks))
+                                .collect();
+                            rows.into_iter()
+                                .map(|(i, value, blanks)| match value {
+                                    Some((value, on)) => check_button(
+                                        ("f-val", i),
+                                        value,
+                                        on,
+                                        move |b| b.with_filter(|p| p.toggle(i)),
+                                        cx,
+                                    )
+                                    .debug_selector(move || format!("f-val-{i}")),
+                                    None => check_button(
+                                        "f-blanks",
+                                        "（空白）".into(),
+                                        blanks,
+                                        |b| b.with_filter(sort_filter::FilterPanel::toggle_blanks),
+                                        cx,
+                                    ),
+                                })
+                                .collect()
+                        }),
+                    )
+                    .with_sizing_behavior(ListSizingBehavior::Infer)
+                    .debug_selector(|| "f-list".into())
+                    .flex_none()
                     .max_h(px(240.))
-                    .overflow_y_scroll()
                     .border_1()
                     .border_color(theme::BORDER)
-                    .rounded_sm();
-                if p.values.is_empty() && !p.has_blanks {
-                    list = list.child(panel::hint("値がありません"));
-                }
-                for (i, (v, on)) in p.values.iter().take(FILTER_LIST_SHOWN).enumerate() {
-                    list = list.child(check_button(
-                        ("f-val", i),
-                        v.clone(),
-                        *on,
-                        move |b| b.with_filter(|p| p.toggle(i)),
-                        cx,
-                    ));
-                }
-                if p.has_blanks {
-                    list = list.child(check_button(
-                        "f-blanks",
-                        "（空白）".into(),
-                        p.blanks,
-                        |b| b.with_filter(sort_filter::FilterPanel::toggle_blanks),
-                        cx,
-                    ));
-                }
-                sec = sec.child(list);
-                sec = sec.children(p.more_hint().map(panel::hint));
+                    .rounded_sm()
+                    .into_any_element()
+                });
             }
             FilterMode::Number(now) => {
                 sec = sec
