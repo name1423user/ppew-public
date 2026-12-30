@@ -61,6 +61,15 @@ fn paint_cell(p: &CellPlan, origin: Point<Pixels>, z: f32, window: &mut Window, 
     } else {
         (px(0.0), theme::GRID_LINE)
     };
+    // 罫線はマスの枠線の上に描く（中身の内側に描くと、右と下の細い線が枠線の下に隠れる）。
+    // 縮小しても 1 画素より細くしない
+    let edges = |window: &mut Window| {
+        let thin = |v: f32| v.max(1.0 / scale);
+        for e in &p.edges {
+            let r = at(bounds.origin, e.x, e.y, thin(e.w), thin(e.h));
+            window.paint_quad(fill(r, theme::rgb(e.color)));
+        }
+    };
     let inner = Bounds::from_corners(
         bounds.origin + point(near, near),
         bounds.bottom_right() - point(one, one),
@@ -68,9 +77,6 @@ fn paint_cell(p: &CellPlan, origin: Point<Pixels>, z: f32, window: &mut Window, 
     window.paint_quad(fill(bounds, theme::rgb(p.bg)));
     window.with_content_mask(Some(ContentMask { bounds: inner }), |window| {
         let piece = |e: &Piece| at(inner.origin, e.x, e.y, e.w, e.h);
-        for e in &p.edges {
-            window.paint_quad(fill(piece(e), theme::rgb(e.color)));
-        }
         if let Some(bar) = &p.bar {
             let mut c = theme::rgb(bar.color);
             c.a *= BAR_OPACITY;
@@ -78,6 +84,10 @@ fn paint_cell(p: &CellPlan, origin: Point<Pixels>, z: f32, window: &mut Window, 
         }
         paint_text(p, inner, z, snap, window, cx);
     });
+    // 選択中のマスは、選択の枠を手前にする
+    if p.active {
+        edges(window);
+    }
     let mut under = color;
     under.a = 0.0;
     window.paint_quad(quad(
@@ -93,6 +103,9 @@ fn paint_cell(p: &CellPlan, origin: Point<Pixels>, z: f32, window: &mut Window, 
         color,
         BorderStyle::default(),
     ));
+    if !p.active {
+        edges(window);
+    }
 }
 
 // mutants: untested — GPUI の Window に文字を塗るだけ

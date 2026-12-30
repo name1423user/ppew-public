@@ -29,11 +29,11 @@ pub fn allows_key(k: CellKey) -> bool {
             | CellKey::Page { .. }
             | CellKey::Goto { .. }
             | CellKey::SelectAll
+            | CellKey::Sheet { .. }
             | CellKey::Commit { .. }
             | CellKey::Cancel
             | CellKey::ClearCopy
             | CellKey::Copy { cut: false }
-            | CellKey::Ignore
     )
 }
 

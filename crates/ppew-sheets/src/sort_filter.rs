@@ -11,11 +11,6 @@ use crate::ui_layout::Rect;
 
 /// 見出しのセルの▼の大きさ（px。セルの右端に置く）。
 pub const FILTER_BTN: f32 = 16.0;
-/// 右パネルに並べる値の数の上限。
-// shortcut: 値の一覧は先頭のこの数だけ描く（毎フレーム数千行を描かない）。後ろの値は選んだ状態のまま
-// 条件に入る（見えない値の行を勝手に隠さない）。全部を扱うなら一覧に検索欄とスクロールの仮想化を足す。
-pub const FILTER_LIST_SHOWN: usize = 300;
-
 const NO_TABLE: &str = "並べ替え・フィルターする表がありません。表の中のセルを選んでください";
 const NO_VALUE: &str = "表示する値を1つ以上選んでください";
 const BAD_NUMBER: &str = "数値の条件は数値で入れてください";
@@ -372,12 +367,6 @@ impl FilterPanel {
             self.blanks = true;
         }
         self.has_blanks = has_blanks;
-    }
-
-    /// 一覧に描かない値があれば、その数の説明。
-    pub fn more_hint(&self) -> Option<String> {
-        let more = self.values.len().saturating_sub(FILTER_LIST_SHOWN);
-        (more > 0).then(|| format!("ほか {more} 件は今の選択のままです"))
     }
 
     /// 値を選ぶ・外す。
@@ -1306,15 +1295,6 @@ mod tests {
         p.toggle_not();
         assert!(p.not);
         p.toggle(5); // 範囲外は何もしない
-        assert_eq!(p.more_hint(), None);
-        let many = |k: usize| (0..k).map(|i| i.to_string()).collect::<Vec<_>>();
-        let full = FilterPanel::new(0, 1, (many(FILTER_LIST_SHOWN), false), None);
-        assert_eq!(full.more_hint(), None);
-        let over = FilterPanel::new(0, 1, (many(FILTER_LIST_SHOWN + 1), false), None);
-        assert_eq!(
-            over.more_hint().as_deref(),
-            Some("ほか 1 件は今の選択のままです")
-        );
         assert_eq!(col_label(1), "A");
         assert_eq!(col_label(28), "AB");
         assert_eq!(col_label(0), "A");

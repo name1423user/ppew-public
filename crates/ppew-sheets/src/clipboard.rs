@@ -628,10 +628,19 @@ mod tests {
         assert_eq!(k("v", None), Some(CellKey::Paste));
         let t = Some(crate::sheet_view::EditMode::Typed);
         // 編集中は範囲のコピー・貼り付けにしない
-        for key in ["c", "x", "v"] {
-            assert_eq!(k(key, t), None);
-        }
-        assert_eq!(k("z", t), Some(CellKey::Ignore));
+        assert_eq!(k("v", t), None);
+        assert_eq!(
+            k("c", t),
+            Some(CellKey::Text(crate::sheet_view::TextOp::Copy))
+        );
+        assert_eq!(
+            k("x", t),
+            Some(CellKey::Text(crate::sheet_view::TextOp::Cut))
+        );
+        assert_eq!(
+            k("z", t),
+            Some(CellKey::Text(crate::sheet_view::TextOp::Undo))
+        );
         assert_eq!(
             cell_key("escape", false, false, None, false),
             Some(CellKey::ClearCopy)

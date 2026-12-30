@@ -197,6 +197,32 @@ impl LineInput {
         }
     }
 
+    /// 選びながらカーソルをバイト位置へ（ドラッグ・Shift+クリック）。変換中は何もしない。
+    pub fn drag_to(&mut self, byte: usize) {
+        if self.marked.is_none() {
+            let from = self.anchor.unwrap_or(self.cursor);
+            self.cursor = self.snap(byte);
+            self.anchor = (from != self.cursor).then_some(from);
+        }
+    }
+
+    /// バイト位置の語を選ぶ（ダブルクリック）。変換中と空の欄では何もしない。
+    pub fn select_word(&mut self, byte: usize) {
+        if self.marked.is_some() {
+            return;
+        }
+        let at = self.snap(byte);
+        let word = self
+            .text
+            .split_word_bound_indices()
+            .take_while(|&(i, _)| i <= at)
+            .last();
+        if let Some((i, w)) = word {
+            self.anchor = Some(i);
+            self.cursor = i + w.len();
+        }
+    }
+
     /// `byte` 以下で一番近い書記素の境目。
     fn snap(&self, byte: usize) -> usize {
         if byte >= self.text.len() {
@@ -491,6 +517,20 @@ mod tests {
         e.move_key("left", true);
         e.move_key("right", true);
         assert_eq!(e.selection(), None);
+    }
+
+    #[test]
+    fn line_input_drag_and_double_click_select() {
+        let mut i = LineInput::new("abc def");
+        i.set_cursor_byte(1);
+        i.drag_to(5);
+        assert_eq!(i.selection(), Some(1..5));
+        i.drag_to(1);
+        assert_eq!(i.selection(), None);
+        i.select_word(5);
+        assert_eq!((i.selection(), i.cursor()), (Some(4..7), 7));
+        i.select_word(99);
+        assert_eq!(i.selection(), Some(4..7));
     }
 
     #[test]

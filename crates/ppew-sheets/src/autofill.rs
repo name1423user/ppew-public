@@ -120,6 +120,35 @@ impl Book {
         true
     }
 
+    /// つまみのダブルクリック: 隣の列（左、無ければ右）の続きの終わりまで下へ埋める。
+    /// つまみの上なら true（埋めるものが無くても、セルの編集は始めない）。
+    pub fn fill_to_data(&mut self, x: f32, y: f32, view: (f32, f32)) -> bool {
+        if !self.begin_fill(x, y, view) {
+            return false;
+        }
+        let Some(mut f) = self.fill else {
+            return true;
+        };
+        let src = self.src();
+        let filled = |r: usize, c: usize| c < src.cols() && !src.input(r, c).is_empty();
+        let beside = [f.from.c0.checked_sub(1), Some(f.from.c1 + 1)]
+            .into_iter()
+            .flatten()
+            .find(|&c| filled(f.from.r1 + 1, c));
+        if let Some(beside) = beside {
+            // 埋める先に中身があれば、その手前で止める。
+            f.to.r1 = (f.from.r1 + 1..src.rows())
+                .take_while(|&r| {
+                    filled(r, beside) && !(f.from.c0..=f.from.c1).any(|c| filled(r, c))
+                })
+                .last()
+                .unwrap_or(f.from.r1);
+        }
+        self.fill = Some(f);
+        self.end_fill();
+        true
+    }
+
     /// ドラッグ中（`x`・`y` は表の左上から）: 埋める範囲を動かす。変わったら true。
     pub fn drag_fill(&mut self, x: f32, y: f32) -> bool {
         let (src, fz) = (self.src(), self.panes());
@@ -341,6 +370,25 @@ mod tests {
         assert_eq!(at_clamped(&ca, -5.0), 0);
         assert_eq!(at_clamped(&ca, 1e9), ca.count() - 1);
         assert_eq!(at_clamped(&ca, 70.0), 1);
+    }
+
+    #[test]
+    fn autofill_double_click_fills_down_beside_data() {
+        let mut b = book();
+        let c = blank_col(&b);
+        for (r, t) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            put(&mut b, (r, c), t);
+        }
+        put(&mut b, (0, c + 1), "=1+1");
+        put(&mut b, (3, c + 1), "止");
+        select(&mut b, (0, c + 1), (0, c + 1));
+        let h = b.fill_handle(VP).unwrap_or_else(|| panic!("出るはず"));
+        let (x, y) = (h.x + HANDLE / 2.0, h.y + HANDLE / 2.0);
+        assert!(!b.fill_to_data(x + 40.0, y, VP));
+        assert!(b.fill_to_data(x, y, VP));
+        assert_eq!(input(&b, 2, c + 1), "=1+1");
+        assert_eq!(input(&b, 3, c + 1), "止");
+        assert!(b.fill.is_none());
     }
 
     #[test]
