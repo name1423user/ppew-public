@@ -1000,6 +1000,6 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 
 ## D-220 65件の直しで公開の型・API を足した（仮決め・自走、2026-12-30）
 
-- `ppew-core`: `RunProps` に `strike`・`baseline`、`LoadWarningKind::VerticalText`、`layout::Ink` を色と上下位置を持つ構造体に（210〜212）。`ppew-sml`: `CsvSaveInfo.newline`、`Workbook::has_rules`（347・191）。
+- `ppew-core`: `RunProps` に `strike`・`baseline`、`LoadWarningKind::VerticalText`、`layout::Ink` を色と上下位置を持つ構造体に（210〜212）。`ppew-sml`: `CsvSaveInfo.newline`、`Workbook::has_rules`（347・191）、`Workbook::formula_error`（47）。
 - 理由: 画面・PDF・保存が同じ情報を要る。捨てた案: アプリ側だけで持つ（PDF と画面がずれる）。
 - 縦書き（211）は横書きのまま知らせる。縦書きの表示は機能追加になるので作らない。
