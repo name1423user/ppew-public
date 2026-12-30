@@ -18,6 +18,7 @@ mod conditional_format;
 mod cross_book;
 mod csv_open;
 mod drafts;
+mod editor;
 mod explain_ui;
 mod external_ui;
 mod find_replace;
@@ -74,7 +75,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 use grid::{CellSource, DemoSource, HDR_H, HDR_W, ROW_H};
-use sheet_view::{Book, Pane, PaneKey};
+use sheet_view::{Book, Pane, PaneKey, TextOp};
 use ui_layout::{Layout, OPEN_ERROR_TEXT, RIGHT_W, RightPanel};
 
 /// 右の欄の部品。見出しの区切りとボタンは Writer・Slides の右の欄（`ppew_ui::side`・`button`）にそろえる。
@@ -156,6 +157,11 @@ struct SheetsApp {
     pane: Pane,
     /// 右パネルの開いている入力欄を描いた場所（IME の候補の窓の位置）。
     field_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// 編集中のセルの欄・数式の欄の描いた配置（点から文字の位置を引く）。
+    cell_editor: editor::Slot,
+    bar_editor: editor::Slot,
+    /// 文字をドラッグで選んでいる欄。
+    text_drag: Option<editor::Slot>,
     /// グラフの文字のフォント（GPUI に登録済み）と、表示中のシートのグラフの準備（控えの番号つき）。
     chart_fonts: chart_paint::FontRegistry,
     chart_prep: (u64, Vec<Option<Rc<chart_paint::Prepared>>>),
@@ -210,6 +216,9 @@ impl SheetsApp {
             covered: Rc::default(),
             pane: Pane::Grid,
             field_bounds: Rc::default(),
+            cell_editor: Default::default(),
+            bar_editor: Default::default(),
+            text_drag: None,
             chart_fonts: Default::default(),
             chart_prep: Default::default(),
             autosave_task: None,
@@ -772,7 +781,9 @@ impl SheetsApp {
             && !m.shift
             && b.active_input().is_some_and(|i| !i.is_composing())
         {
-            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text())
+                && !b.edit_paste(&text)
+            {
                 b.type_text(None, &text);
             }
             cx.stop_propagation();
@@ -793,6 +804,18 @@ impl SheetsApp {
         // 入力規則の問い（Y・Enter・N・Esc）。答えるまでほかのキーは表へ渡さない。
         let composing = b.edit.as_ref().is_some_and(|ed| ed.input.is_composing());
         if !composing && b.ask_key(key, secondary) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // セルの編集中の Alt+Enter は改行。
+        if key == "enter"
+            && m.alt
+            && !composing
+            && b.ask.is_none()
+            && b.field.is_none()
+            && b.edit_newline()
+        {
             cx.stop_propagation();
             cx.notify();
             return;
@@ -878,6 +901,11 @@ impl SheetsApp {
         match k {
             sheet_view::CellKey::Copy { cut } if b.picture_selected() => copy_picture(b, cut, cx),
             sheet_view::CellKey::Paste if paste_picture(b, cx) => {}
+            sheet_view::CellKey::Text(op @ (TextOp::Copy | TextOp::Cut)) => {
+                if let Some(t) = b.edit_copy(op == TextOp::Cut) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                }
+            }
             _ => {
                 if let Some(t) =
                     b.clip_key(k, vp, || cx.read_from_clipboard().and_then(|i| i.text()))
@@ -981,26 +1009,31 @@ impl SheetsApp {
         cx.notify();
     }
 
-    /// ウィンドウの x から、編集中のセルの文字のカーソルのバイト位置を引く（クリック・IME の点）。
-    // mutants: untested — GPUI の文字の配置（shape_line・closest_index_for_x）が要る。文字の左端と大きさは Book::edit_text_origin でテスト済み
-    fn caret_byte_at(&self, l: &Layout, x: f32, window: &Window) -> Option<usize> {
-        let Phase::Ready(b) = &self.phase else {
-            return None;
-        };
-        let (left, size, font) = b.edit_text_origin(l)?;
-        let text = b.edit.as_ref()?.input.text().to_string();
-        let mut style = window.text_style();
-        // 画面の既定の書体（shell::root）とそろえる。
-        style.font_family = theme::UI_FONT.into();
-        if let Some(f) = font {
-            style.font_family = f.to_string().into();
+    /// 欄の上を押した: その位置にカーソルを置き、ドラッグで選べるようにする。
+    // mutants: untested — GPUI の配置（editor::byte_at）と MouseDownEvent の配線。当て方は Book::edit_press でテスト済み
+    fn press_editor(&mut self, slot: editor::Slot, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        if let Phase::Ready(b) = &mut self.phase
+            && let Some(byte) = editor::byte_at(&slot, e.position)
+        {
+            b.edit_press(byte, e.modifiers.shift, e.click_count);
+            self.text_drag = Some(slot);
         }
-        // shortcut: 太字・斜体は測らない（カーソルの位置が少しずれる）。書式の編集（SH-M3-4）で合わせる。
-        let run = style.to_run(text.len());
-        let line = window
-            .text_system()
-            .shape_line(text.into(), px(size), &[run], None);
-        Some(line.closest_index_for_x(px(x - left)))
+        cx.notify();
+    }
+
+    // mutants: untested — MouseMoveEvent の配線。当て方は Book::edit_drag でテスト済み
+    fn drag_editor(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(slot) = &self.text_drag else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.text_drag = None;
+        } else if let (Phase::Ready(b), Some(byte)) =
+            (&mut self.phase, editor::byte_at(slot, e.position))
+        {
+            b.edit_drag(byte);
+            cx.notify();
+        }
     }
 
     // mutants: untested — MouseDownEvent・焦点・cx.notify の配線。座標の換算は sheet_view::to_grid、当たり判定と選択は grid.rs、見出しの境目は Book::begin_resize、見出しは hit_head と Book::click_head、オートフィルのつまみは Book::begin_fill、フィルターの▼は Book::hit_filter_button・open_filter、編集中の押下・ダブルクリックは Book::click_cell、数式の参照の選択は Book::pick_click、グラフの当たり判定は Book::chart_mouse_down でテスト済み
@@ -1009,13 +1042,19 @@ impl SheetsApp {
         self.pane = Pane::Grid;
         let l = self.layout(window);
         let width = Self::viewport(window).0;
-        let caret = self.caret_byte_at(&l, f32::from(e.position.x), window);
+        self.text_drag = None;
+        let in_editor = editor::hit(&self.cell_editor, e.position);
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
         if b.field.is_some() {
             b.leave_field();
             cx.notify();
+        }
+        // 編集中の欄はセルより大きく伸びるので、セルの当たり判定より先。
+        if in_editor && b.edit.is_some() {
+            self.press_editor(self.cell_editor.clone(), e, cx);
+            return;
         }
         let (x, y) = sheet_view::to_grid(&l, f32::from(e.position.x), f32::from(e.position.y));
         // 候補の一覧の上は一覧の項目が扱う。それ以外を押したら一覧は閉じる（▼なら下で開閉）。
@@ -1069,13 +1108,6 @@ impl SheetsApp {
                 return;
             }
             if !b.click_cell(at, e.click_count) {
-                // 編集中のセルを押した: その位置にカーソルを置く。
-                if let (Some(ed), Some(byte)) = (&mut b.edit, caret)
-                    && ed.at == at
-                    && e.click_count == 1
-                {
-                    ed.input.set_cursor_byte(byte);
-                }
                 cx.notify();
                 return;
             }
@@ -1097,6 +1129,10 @@ impl SheetsApp {
     // mutants: untested — MouseMoveEvent・cx.notify の配線。ドラッグの継続は sheet_view::keep_dragging、見出しのドラッグは Book::drag_head、境目のドラッグは Book::drag_resize、参照を選ぶドラッグは Book::pick_drag、オートフィルは Book::drag_fill、グラフのドラッグは Book::chart_drag・chart_cancel_drag、座標は to_grid でテスト済み
     fn mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let l = self.layout(window);
+        if self.text_drag.is_some() {
+            self.drag_editor(e, window, cx);
+            return;
+        }
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
@@ -1176,6 +1212,7 @@ impl SheetsApp {
     // mutants: untested — MouseUpEvent のハンドラ（Context・Window が要る）。ドラッグを終えるだけ。境目のドラッグの当て方は Book::drag_resize・end_resize、オートフィルは Book::drag_fill・end_fill、グラフは Book::chart_end_drag でテスト済み
     fn mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let l = self.layout(window);
+        self.text_drag = None;
         if let Phase::Ready(b) = &mut self.phase {
             b.sel.dragging = false;
             b.end_pick_drag();
@@ -1934,20 +1971,6 @@ fn caret(color: gpui::Rgba, height: f32) -> gpui::Div {
     div().flex_none().w(px(1.)).h(px(height)).bg(color)
 }
 
-/// 編集中の文字（参照は色つき）とカーソル。
-// mutants: untested — GPUI の要素を作るだけ（断片の分け方と色は formula_input::runs・Book::edit_runs でテスト済み）
-fn edit_line(
-    runs: Vec<formula_input::Run>,
-    caret_color: gpui::Rgba,
-    caret_h: f32,
-) -> impl Iterator<Item = gpui::Div> {
-    runs.into_iter().map(move |r| match r {
-        formula_input::Run::Text(s, Some(c)) => div().text_color(theme::rgb(c)).child(s),
-        formula_input::Run::Text(s, None) => div().child(s),
-        formula_input::Run::Caret => caret(caret_color, caret_h),
-    })
-}
-
 /// 入力中の窓（関数の候補・引数の説明）。`at` は表の左上から。
 // mutants: untested — GPUI の要素を作るだけ（中身と位置は Book::popup・popup_at でテスト済み）
 fn popup(p: sheet_view::Popup, at: (f32, f32)) -> gpui::Div {
@@ -2257,11 +2280,16 @@ fn swatch_row(
 
 /// 見えているセルだけを描く（5000 行以上でも軽い）。
 // mutants: untested — Book::plan の計画を GPUI の要素と canvas に写すだけ（座標・範囲・罫線・はみ出し・順・編集中の文字・オートフィルのつまみと枠・未対応の関数の角の印は plan_grid と Book::plan、フィルターの▼は Book::filter_buttons でテスト済み）
-fn grid_cells(b: &Book, l: Layout, cx: Option<&mut Context<SheetsApp>>) -> gpui::Div {
+fn grid_cells(
+    b: &Book,
+    l: Layout,
+    slot: Option<editor::Slot>,
+    cx: Option<&mut Context<SheetsApp>>,
+) -> gpui::Div {
     let (view, z) = (l.view(), l.zoom);
     let (vw, vh) = l.grid_size;
     let mut plan = b.plan(view).scaled(z);
-    // セルは canvas に塗る。編集中のセルだけは div（文字とカーソルを並べる）で、描く順はその位置のまま。
+    // セルは canvas に塗る。編集中のセルだけは div（中身に合わせて右と下へ伸びる）で、ほかのセルの上に描く。
     let mut before = std::mem::take(&mut plan.cells);
     let editing = before.iter().position(|p| p.caret.is_some());
     let (edit, after) = match editing {
@@ -2280,22 +2308,31 @@ fn grid_cells(b: &Book, l: Layout, cx: Option<&mut Context<SheetsApp>>) -> gpui:
         .absolute()
         .size_full()
     };
-    let edit = edit.map(|p| {
+    let edit = edit.zip(b.edit_view()).map(|(p, v)| {
         let st = &p.style;
-        let mut el = cell(p.left, p.top, p.w, p.h, theme::rgb(p.bg))
+        let max_w = (vw - p.left).max(p.w);
+        let mut el = div()
+            .absolute()
+            .left(px(p.left))
+            .top(px(p.top))
+            .min_w(px(p.w))
+            .min_h(px(p.h))
+            .max_w(px(max_w))
+            .flex()
+            .flex_col()
+            .justify_center()
             .px(px(4.0 * z))
+            .bg(theme::rgb(p.bg))
             .text_color(theme::rgb(p.fg))
-            .text_size(px(p.size));
+            .text_size(px(p.size))
+            .line_height(px(p.size * 1.35))
+            .border_1()
+            .border_color(theme::rgb(theme::CELL_SELECT));
         if let Some(f) = &st.font {
             el = el.font_family(f.to_string());
         }
-        el = match p.align {
-            render_format::Align::Left => el,
-            render_format::Align::Center => el.text_center(),
-            render_format::Align::Right => el.text_right(),
-        };
         if st.wrap {
-            el = el.whitespace_normal();
+            el = el.w(px(p.w));
         }
         if st.bold {
             el = el.font_weight(gpui::FontWeight::BOLD);
@@ -2306,22 +2343,13 @@ fn grid_cells(b: &Book, l: Layout, cx: Option<&mut Context<SheetsApp>>) -> gpui:
         if st.underline {
             el = el.underline();
         }
-        el = el.children(p.edges.iter().map(edge)).children(
+        let el = el.children(p.edges.iter().map(edge)).children(
             p.bar
                 .as_ref()
                 .map(|bar| edge(bar).opacity(cell_paint::BAR_OPACITY)),
         );
-        if p.active {
-            el = el.border_1().border_color(theme::rgb(theme::CELL_SELECT));
-        }
-        el.flex()
-            .items_center()
-            .border_color(theme::rgb(theme::CELL_SELECT))
-            .children(edit_line(
-                b.edit_runs().unwrap_or_default(),
-                theme::rgb(p.fg),
-                14.0 * z,
-            ))
+        let fg = theme::rgb(p.fg);
+        editor::fill_editor(el, &v, Some(fg), slot.clone().unwrap_or_default())
     });
     let head = |h: sheet_view::HeadPlan| {
         let bg = if h.hot {
@@ -2346,7 +2374,6 @@ fn grid_cells(b: &Book, l: Layout, cx: Option<&mut Context<SheetsApp>>) -> gpui:
         .relative()
         .overflow_hidden()
         .child(cells(before))
-        .children(edit)
         .children((!after.is_empty()).then(|| cells(after)))
         .children(plan.unsupported.iter().map(edge))
         // 前の版をのぞく画面（`cx` なし）では押せないので出さない。
@@ -2415,6 +2442,8 @@ fn grid_cells(b: &Book, l: Layout, cx: Option<&mut Context<SheetsApp>>) -> gpui:
                 .border_color(theme::rgb(theme::CELL_BG))
                 .cursor_crosshair()
         }))
+        // 編集中の欄は伸びるので、セルと印の上。
+        .children(edit)
         // 固定の境目の線（セルと枠の上、見出しの下）。
         .children(plan.freeze_x.map(|x| {
             edge(&sheet_view::Piece {
@@ -2781,11 +2810,11 @@ impl EntityInputHandler for SheetsApp {
         Some(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
     }
 
-    // mutants: untested — caret_byte_at（GPUI の文字の配置）の結果を LineInput::utf16_of_byte で寄せるだけ
+    // mutants: untested — editor::byte_at（GPUI の文字の配置）の結果を LineInput::utf16_of_byte で寄せるだけ
     fn character_index_for_point(
         &mut self,
         point: gpui::Point<Pixels>,
-        window: &mut Window,
+        _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
         if let Phase::Ready(b) = &self.phase
@@ -2794,8 +2823,13 @@ impl EntityInputHandler for SheetsApp {
             // shortcut: 検索の欄・右パネルの欄では点によらずカーソルの位置を返す。
             return b.active_input().map(|i| i.cursor_utf16());
         }
-        let l = self.layout(window);
-        let byte = self.caret_byte_at(&l, f32::from(point.x), window)?;
+        let slot = if editor::hit(&self.bar_editor, point) {
+            &self.bar_editor
+        } else {
+            &self.cell_editor
+        };
+        let byte =
+            editor::byte_at(slot, point).or_else(|| editor::byte_at(&self.bar_editor, point))?;
         let Phase::Ready(b) = &self.phase else {
             return None;
         };
@@ -2812,6 +2846,9 @@ impl Render for SheetsApp {
     // mutants: untested — GPUI の描画配線
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_edits(cx);
+        // 前のフレームの配置は使わない（描いた欄だけが入れ直す）。
+        self.cell_editor.take();
+        self.bar_editor.take();
         let l = self.layout(window);
         let width = Self::viewport(window).0;
         let pane = self.current_pane(window, cx);

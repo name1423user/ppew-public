@@ -1937,7 +1937,7 @@ fn a_dragged_range_keeps_the_start_as_the_active_cell() {
     assert_eq!(book(&w, |b| b.src().value(1, 1)), "x");
 }
 
-/// ⌘K の欄・右の欄・セルの編集中に ⌘V で文字を貼れる（改行は落とす。表には貼らない）。
+/// ⌘K の欄・右の欄・セルの編集中に ⌘V で文字を貼れる（1行の欄は改行を落とし、セルは残す。表には貼らない）。
 #[test]
 fn one_line_inputs_accept_paste() {
     let mut w = open();
@@ -1951,7 +1951,7 @@ fn one_line_inputs_accept_paste() {
     w.keys("escape");
     with_book(&mut w, |b| b.begin_edit(Some("")));
     w.keys("secondary-v");
-    assert_eq!(text(&w).as_deref(), Some("太字"));
+    assert_eq!(text(&w).as_deref(), Some("太\n字"));
 }
 
 /// 主な画面のボタンと欄に、役割と名前がある（188）。
@@ -1972,4 +1972,20 @@ fn buttons_and_fields_are_named_for_screen_readers() {
     s.has(Role::TextInput, "数式バー");
     s.has(Role::TextInput, "名前ボックス");
     s.has(Role::TextInput, "文字の大きさ");
+}
+
+/// 編集中の欄をクリック・ドラッグして文字を選び、Alt+Enter で改行できる。
+#[test]
+fn cell_editor_click_drag_and_alt_enter() {
+    let mut w = open();
+    w.keys("x y z alt-enter w");
+    assert_eq!(book(&w, |b| b.formula_text()), "xyz\nw");
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    let cell = point(px(HDR_W + 3.0), px(top + HDR_H + 4.0));
+    let far = point(px(HDR_W + 60.0), cell.y);
+    w.drag(cell, far);
+    assert_eq!(
+        book(&w, |b| b.edit_view().and_then(|v| v.selection)),
+        Some(0..3)
+    );
 }

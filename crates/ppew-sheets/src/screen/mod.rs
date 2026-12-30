@@ -17,13 +17,14 @@ use ppew_ui::{icon, notice, panel, shell};
 
 use crate::chart_edit::{ChartField, NewKind};
 use crate::command_palette::{self, Command};
+use crate::editor;
 use crate::grid::HDR_W;
 use crate::sheet_view::{self, Book, Pane};
 use crate::structure::StructCmd;
 use crate::ui_layout::{self, FORMULA_H, Layout, NAME_BOX_W, READER_BAR_H};
 use crate::{
-    DraggedTab, Phase, SheetsApp, chart_outline, disabled, edit_line, grid_cells, input_children,
-    list_menu, popup, sheet_tabs, theme,
+    DraggedTab, Phase, SheetsApp, chart_outline, disabled, grid_cells, input_children, list_menu,
+    popup, sheet_tabs, theme,
 };
 
 const APP: theme::AppColor = theme::SHEETS;
@@ -351,7 +352,13 @@ impl SheetsApp {
         let formula = b.formula_text();
         let formula_note = b.formula_note();
         let exact_note = b.exact_info().map(|i| Self::exact_note(&i, cx));
-        let formula_runs = b.edit_runs();
+        let editing = b.edit.is_some();
+        let formula_view = b.edit_view().unwrap_or_else(|| sheet_view::EditView {
+            text: formula.clone(),
+            marks: Vec::new(),
+            selection: None,
+            caret: 0,
+        });
         let popup_el = b.popup().map(|p| {
             let at = b.popup_at();
             popup(p, (at.0 * l.zoom, at.1 * l.zoom))
@@ -384,30 +391,50 @@ impl SheetsApp {
                     .aria_value(formula.clone())
                     .flex_1()
                     .h_full()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .relative()
                     .border_1()
                     .border_color(if pane == Pane::Formula {
                         theme::FOCUS
                     } else {
                         gpui::transparent_black().into()
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, window, cx| {
-                            window.focus(&v.focus, cx);
-                            v.pane = Pane::Formula;
-                            if let Phase::Ready(b) = &mut v.phase {
-                                b.click_formula_bar();
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .map(|d| match formula_runs {
-                        Some(runs) => d.children(edit_line(runs, theme::CARET, 14.0)),
-                        None => d.child(formula.clone()),
+                    .map(|d| {
+                        // 編集中は下へ伸びて、折り返した行と改行した行が全部見える。
+                        let content = editor::fill_editor(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .min_h_full()
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .line_height(px(16.))
+                                .bg(theme::PANEL),
+                            &formula_view,
+                            editing.then_some(theme::CARET),
+                            self.bar_editor.clone(),
+                        )
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, e: &MouseDownEvent, window, cx| {
+                                window.focus(&v.focus, cx);
+                                v.pane = Pane::Formula;
+                                if let Phase::Ready(b) = &mut v.phase {
+                                    b.click_formula_bar();
+                                }
+                                v.press_editor(v.bar_editor.clone(), e, cx);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(Self::drag_editor))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up));
+                        if editing {
+                            d.child(deferred(content))
+                        } else {
+                            d.overflow_hidden().child(content)
+                        }
                     }),
             )
             .children(formula_note.map(|n| {
@@ -435,7 +462,12 @@ impl SheetsApp {
             .when(pane == Pane::Grid, |d| {
                 d.focus_visible(|s| s.border_1().border_color(theme::FOCUS))
             })
-            .child(grid_cells(b, l, Some(&mut *cx)))
+            .child(grid_cells(
+                b,
+                l,
+                Some(self.cell_editor.clone()),
+                Some(&mut *cx),
+            ))
             .children(chart_el)
             .children(chart_outline(b, l))
             .children(popup_el)

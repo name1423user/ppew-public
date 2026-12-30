@@ -522,3 +522,16 @@ fn format_edit_merge_whose_recalc_panics_restores_cells_and_merges() {
     assert_eq!(wb.cell_input(0, 1, 5), "=XNPV(1,2)");
     assert!(!wb.can_undo());
 }
+
+#[test]
+fn edit_newline_in_a_typed_value_turns_wrap_on() {
+    let mut wb = open("preserve_parts.xlsx").1;
+    wb.set_input(0, 20, 1, "上\n下").unwrap();
+    assert_eq!(wb.cell_input(0, 20, 1), "上\n下");
+    assert!(wb.cell_style(0, 19, 0).wrap);
+    wb.set_input(0, 20, 2, "=\"a\"&\n\"b\"").unwrap();
+    assert!(!wb.cell_style(0, 19, 1).wrap);
+    wb.undo().unwrap();
+    wb.undo().unwrap();
+    assert!(!wb.cell_style(0, 19, 0).wrap);
+}

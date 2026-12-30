@@ -428,48 +428,6 @@ pub fn ref_colors(text: &str, refs: &[Ref]) -> Vec<u32> {
         .collect()
 }
 
-/// 数式を描く断片（色つきの文字とカーソル）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Run {
-    Text(String, Option<u32>),
-    Caret,
-}
-
-/// 文字を色の区切りとカーソルで断片に分ける。`marks` は (バイト範囲, 色) を前から順に。
-pub fn runs(text: &str, caret: Option<usize>, marks: &[(Range<usize>, u32)]) -> Vec<Run> {
-    let mut cuts: Vec<(usize, Option<u32>)> = vec![(0, None)];
-    for (r, c) in marks {
-        cuts.push((r.start, Some(*c)));
-        cuts.push((r.end, None));
-    }
-    cuts.push((text.len(), None));
-    let mut out = Vec::new();
-    for w in cuts.windows(2) {
-        let ((a, color), (b, _)) = (w[0], w[1]);
-        let Some(seg) = text.get(a..b) else {
-            continue;
-        };
-        match caret {
-            Some(k) if a <= k && k < b || (k == b && b == text.len() && a < b) => {
-                let (x, y) = seg.split_at_checked(k - a).unwrap_or((seg, ""));
-                if !x.is_empty() {
-                    out.push(Run::Text(x.into(), color));
-                }
-                out.push(Run::Caret);
-                if !y.is_empty() {
-                    out.push(Run::Text(y.into(), color));
-                }
-            }
-            _ if !seg.is_empty() => out.push(Run::Text(seg.into(), color)),
-            _ => {}
-        }
-    }
-    if caret.is_some() && !out.contains(&Run::Caret) {
-        out.push(Run::Caret);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,32 +638,6 @@ mod tests {
         assert_eq!(
             ref_colors(t, &rs),
             [REF_COLORS[0], REF_COLORS[1], REF_COLORS[0]]
-        );
-        let marks = [(1..3, 7), (4..6, 8)];
-        assert_eq!(
-            runs("=A1+B2", Some(2), &marks),
-            [
-                Run::Text("=".into(), None),
-                Run::Text("A".into(), Some(7)),
-                Run::Caret,
-                Run::Text("1".into(), Some(7)),
-                Run::Text("+".into(), None),
-                Run::Text("B2".into(), Some(8)),
-            ]
-        );
-        assert_eq!(
-            runs("=A1", Some(3), &[(1..3, 7)]),
-            [
-                Run::Text("=".into(), None),
-                Run::Text("A1".into(), Some(7)),
-                Run::Caret
-            ]
-        );
-        assert_eq!(runs("", Some(0), &[]), [Run::Caret]);
-        assert_eq!(runs("ab", None, &[]), [Run::Text("ab".into(), None)]);
-        assert_eq!(
-            runs("ab", Some(0), &[]),
-            [Run::Caret, Run::Text("ab".into(), None)]
         );
     }
 }

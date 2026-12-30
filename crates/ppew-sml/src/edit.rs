@@ -1478,7 +1478,14 @@ impl Workbook {
                 } else {
                     japanese_number(text)
                 };
+                // セルの中で改行した文字は、行が見えるように折り返す（Excel と同じ）
+                let wraps = text.contains('\n') && !text.starts_with('=');
                 model.set_user_input(pos.0, pos.1, pos.2, text)?;
+                if wraps {
+                    let mut st = model.get_style_for_cell(pos.0, pos.1, pos.2)?;
+                    st.alignment.get_or_insert_default().wrap_text = true;
+                    model.set_cell_style(pos.0, pos.1, pos.2, &st)?;
+                }
                 // 日付・時刻は、すでに日付の形式があるセルなら、その形式を残す
                 if let Some(fmt) = fmt
                     && !keeps_format(&old.to_ascii_lowercase(), &fmt)

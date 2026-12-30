@@ -34,7 +34,6 @@ pub fn allows_key(k: CellKey) -> bool {
             | CellKey::Cancel
             | CellKey::ClearCopy
             | CellKey::Copy { cut: false }
-            | CellKey::Ignore
     )
 }
 
