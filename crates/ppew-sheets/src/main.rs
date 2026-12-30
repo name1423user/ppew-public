@@ -1080,6 +1080,10 @@ impl SheetsApp {
             return;
         }
         // つまみは右下のセルに重なるので、セルより先。
+        if e.click_count == 2 && b.fill_to_data(x, y, l.view()) {
+            cx.notify();
+            return;
+        }
         if b.begin_fill(x, y, l.view()) {
             cx.notify();
             return;
