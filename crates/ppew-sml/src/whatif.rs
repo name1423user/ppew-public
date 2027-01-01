@@ -294,10 +294,25 @@ mod tests {
         assert!(wb.what_if(0, &[(1, 3)]).is_err());
     }
 
+    /// 保存した中身。docProps/core.xml は更新時刻（秒）が入るので比べない。
+    fn parts(wb: &Workbook) -> Vec<(String, Vec<u8>)> {
+        let bytes = save_xlsx_new(wb).expect("save");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+        (0..zip.len())
+            .filter_map(|i| {
+                let mut f = zip.by_index(i).expect("part");
+                let mut data = Vec::new();
+                std::io::Read::read_to_end(&mut f, &mut data).expect("read");
+                let name = f.name().expect("name").into_owned();
+                (name != "docProps/core.xml").then_some((name, data))
+            })
+            .collect()
+    }
+
     #[test]
     fn whatif_follows_dependents_and_leaves_the_book_alone() {
         let wb = book();
-        let before = save_xlsx_new(&wb).expect("save");
+        let before = parts(&wb);
         let mut sim = wb.what_if(0, &[(1, 1)]).expect("sim");
         assert_eq!(sim.inputs()[0].base, 10.0);
         let same = sim.run(&[10.0]).expect("run");
@@ -327,7 +342,7 @@ mod tests {
         assert_eq!(wb.value(0, 1, 3), crate::Value::Number(5000.0));
         assert!(!wb.can_undo() && !wb.can_redo());
         assert!(wb.edited_rows().is_empty());
-        assert_eq!(save_xlsx_new(&wb).expect("save"), before);
+        assert_eq!(parts(&wb), before);
     }
 
     #[test]
