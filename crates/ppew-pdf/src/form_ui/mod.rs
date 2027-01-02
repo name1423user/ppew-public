@@ -13,6 +13,8 @@ use crate::reader_mode::Mode;
 pub const NOTE_SUBSTITUTED: &str = "値は保存します。同梱のフォントに無い字は、異体字はもとの字形、絵文字などは「〓」の見た目になります";
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
 pub const BANNER_TOO_LARGE: &str = "この PDF は大きすぎるため、欄と注釈を読めません";
+pub const BANNER_CUT: &str =
+    "注釈が多すぎるか大きすぎるため、一部は選んだり直したりできません。ファイルには残ります";
 pub const BANNER_XFA: &str = "この形式のフォームにはまだ記入できません";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +73,8 @@ pub struct FormState {
     pub banner_closed: bool,
     /// 大きすぎて、欄か注釈を読めなかった。
     pub too_large: bool,
+    /// 上限を超える注釈があり、一部は直せない。
+    pub annots_cut: bool,
     /// 文字欄の編集中の文字。
     pub edit: LineInput,
     /// 画面に反映した記入のうち、編集の履歴（`History`）にまだ入れていないもの（欄の番号, 値）。
@@ -180,6 +184,12 @@ impl FormState {
             return Some(Banner {
                 text: BANNER_TOO_LARGE,
                 closable: false,
+            });
+        }
+        if self.annots_cut && !self.banner_closed {
+            return Some(Banner {
+                text: BANNER_CUT,
+                closable: true,
             });
         }
         if !self.fillable() {

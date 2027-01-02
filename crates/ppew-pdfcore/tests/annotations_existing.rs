@@ -318,7 +318,7 @@ fn annotations_without_appearance_are_drawn_on_a_display_copy_only() {
     doc.save_to(&mut data).unwrap();
 
     let limits = Limits::default();
-    let (list, copy) = load_annotations_for_view(&data, None, &limits).unwrap();
+    let (list, copy, _) = load_annotations_for_view(&data, None, &limits).unwrap();
     assert_eq!(list, load_annotations(&data, &limits).unwrap());
     let copy = copy.unwrap();
     let ink = |d: &[u8]| {
@@ -404,4 +404,27 @@ fn bare_ink_and_line_are_not_stretched_to_their_rect() {
             ink.first()
         );
     }
+}
+
+#[test]
+fn view_says_when_annotations_are_left_unread() {
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let cut = |count: usize| {
+        let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+        let first = doc.get_pages()[&1];
+        let list: Vec<Object> = (0..count)
+            .map(|_| {
+                doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text",
+                    "Rect" => n(&[0, 0, 9, 9]) })
+                .into()
+            })
+            .collect();
+        doc.get_dictionary_mut(first).unwrap().set("Annots", list);
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let (list, _, cut) = load_annotations_for_view(&data, None, &Limits::default()).unwrap();
+        (list.len(), cut)
+    };
+    assert_eq!(cut(4096), (4096, false));
+    assert_eq!(cut(4097), (4096, true));
 }

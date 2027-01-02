@@ -263,11 +263,11 @@ fn annot_refs(doc: &Document, page: ObjectId) -> &[Object] {
 
 /// `data` にある注釈を、編集できる形（`Model::annotations` に入れる値）で返す。順はページ順・`/Annots` の順。
 pub fn load_annotations(data: &[u8], limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
-    entries(&open_fields(data, "", limits)?, limits)
+    Ok(entries(&open_fields(data, "", limits)?, limits)?.0)
 }
 
-/// 画面に出す注釈と、描くための写し（要るときだけ）。
-pub type ViewAnnotations = (Vec<Entry<Annotation>>, Option<Vec<u8>>);
+/// 画面に出す注釈と、描くための写し（要るときだけ）と、読み切れなかった注釈があるか。
+pub type ViewAnnotations = (Vec<Entry<Annotation>>, Option<Vec<u8>>, bool);
 
 /// [`load_annotations`] と、画面に描くためだけの写し。見た目（`/AP`）の無い注釈は描けないので、写しに
 /// 追記して補う（無ければ `None`）。写しは保存しない。
@@ -281,7 +281,7 @@ pub fn load_annotations_for_view(
         Some(p) => open_with_password(data, p, limits)?,
         None => open_fields(data, "", limits)?,
     };
-    let list = entries(&doc, limits)?;
+    let (list, cut) = entries(&doc, limits)?;
     // 追記の側は木しか読まないので、注釈の辞書はここから渡す。
     let missing: Vec<(ObjectId, &Dictionary, &Annotation)> = list
         .iter()
@@ -294,7 +294,7 @@ pub fn load_annotations_for_view(
         // 追記できない形の文書は、そのまま（注釈が見えないだけ）。
         super::add_appearances(data, password, limits, &missing).ok()
     };
-    Ok((list, copy))
+    Ok((list, copy, cut))
 }
 
 fn open_with_password(data: &[u8], password: &str, limits: &Limits) -> Result<Document, SaveError> {
@@ -308,10 +308,11 @@ pub fn load_annotations_with_password(
     password: &str,
     limits: &Limits,
 ) -> Result<Vec<Entry<Annotation>>, SaveError> {
-    entries(&open_with_password(data, password, limits)?, limits)
+    Ok(entries(&open_with_password(data, password, limits)?, limits)?.0)
 }
 
-fn entries(doc: &Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
+/// (読めた注釈, 上限で読み切れなかった物があるか)。
+fn entries(doc: &Document, limits: &Limits) -> Result<(Vec<Entry<Annotation>>, bool), SaveError> {
     guard(|| {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -319,8 +320,8 @@ fn entries(doc: &Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, Sa
         let mut budget = limits.max_objects;
         for (page, id) in doc.page_iter().take(limits.max_pages).enumerate() {
             for r in annot_refs(doc, id) {
-                if out.len() >= MAX_LOADED_ANNOTATIONS || budget == 0 {
-                    return Ok(out);
+                if budget == 0 {
+                    return Ok((out, true));
                 }
                 budget -= 1;
                 let Ok(id) = r.as_reference() else { continue };
@@ -329,11 +330,14 @@ fn entries(doc: &Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, Sa
                 }
                 let value = doc.get_dictionary(id).ok().and_then(|d| read(doc, d, page));
                 if let Some(value) = value {
+                    if out.len() >= MAX_LOADED_ANNOTATIONS {
+                        return Ok((out, true));
+                    }
                     out.push(Entry::existing(id, value));
                 }
             }
         }
-        Ok(out)
+        Ok((out, false))
     })
     .map_err(SaveError::from)
 }

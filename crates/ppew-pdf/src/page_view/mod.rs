@@ -98,6 +98,8 @@ pub struct Doc {
     pub bytes: Arc<Vec<u8>>,
     /// 大きすぎて、元からある注釈を読めなかった（画面で知らせる）。
     pub annots_too_large: bool,
+    /// 注釈が多すぎる・大きすぎて、一部は直せない（画面で知らせる）。
+    pub annots_cut: bool,
     pub sizes: Vec<(f32, f32)>,
     /// 用紙の原点・回転前の大きさ・回転（`sizes` と同じ順）。
     pub geoms: Vec<PageGeometry>,
@@ -194,7 +196,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         (annotations, pdf)
     });
     let annots_too_large = matches!(annotations, Err(SaveError::Open(OpenError::TooLarge(_))));
-    let (annotations, copy) = annotations.unwrap_or_default();
+    let (annotations, copy, annots_cut) = annotations.unwrap_or_default();
     let pdf = Arc::new(pdf?);
     // 見た目の無い注釈がある文書は、補った写しを描く（検索・文字の選択は元のまま）。
     let drawn = copy
@@ -260,6 +262,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     Ok(Doc {
         annotations,
         annots_too_large,
+        annots_cut,
         bytes,
         sizes,
         geoms,
