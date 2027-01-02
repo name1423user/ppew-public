@@ -15,6 +15,17 @@ use ppew_ui::theme;
 use super::Reject;
 use crate::{Field, PdfApp, State, page_geom, reader_mode, view_mode};
 
+/// カーソルの行が見えるように送る量。`top` はいま見えている欄の上から行の上まで。
+fn follow(scroll: f32, top: f32, line: f32, view: f32) -> f32 {
+    // 下へはみ出たら下の端に、上へ隠れたら上の端に合わせる。行が欄より高いときは上を優先する。
+    let by = if top < 0.0 {
+        top
+    } else {
+        (top + line - view).max(0.0).min(top)
+    };
+    (scroll + by).max(0.0)
+}
+
 /// 欄の中の1行の高さ。1行の欄は枠の内側いっぱい（保存の見た目と同じ上下の中央）、複数行は字の 1.2 倍。
 fn line_px(multiline: bool, font: f32, box_h: f32) -> f32 {
     if multiline {
@@ -100,6 +111,7 @@ impl PdfApp {
         // 欄に入ったら注釈の選びは外す（矢印・Delete が注釈に効かないように）。
         self.annot.selected = None;
         self.form.edit = LineInput::new(self.form.shown(i));
+        self.form.scroll.set(0.0);
         self.form.edit.max_chars = self.form.info.fields.get(i).and_then(|f| f.max_len);
         self.field = Field::Form;
     }
@@ -489,8 +501,16 @@ impl PdfApp {
             .and_then(|i| self.form.info.fields.get(i))
             .is_some_and(|f| f.multiline);
         // 複数行は横並びにすると行が崩れるので、カーソルの印を文に差し込む。
+        let mut caret = None;
         let field = if multi {
-            div().child(with_caret(input, APP.tint))
+            let text = with_caret(input, APP.tint);
+            caret = Some((
+                text.layout().clone(),
+                input.cursor(),
+                self.form.scroll.clone(),
+            ));
+            let scroll = self.form.scroll.get();
+            div().child(div().relative().top(px(-scroll)).child(text))
         } else {
             let (before, after) = halves(input, APP.tint);
             div()
@@ -503,10 +523,29 @@ impl PdfApp {
             canvas(
                 move |b, _, _| cell.set(Some(b)),
                 move |bounds, (), window, cx| {
-                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    let app = entity.clone();
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                    // 文字の配置が決まった後なので、次の描画でカーソルの行まで送る。
+                    if let Some((layout, at, scroll)) = &caret
+                        && let Some(pos) = layout.position_for_index(*at)
+                    {
+                        let next = follow(
+                            scroll.get(),
+                            f32::from(pos.y - bounds.top()),
+                            f32::from(layout.line_height()),
+                            f32::from(bounds.size.height),
+                        );
+                        if (next - scroll.get()).abs() > 0.5 {
+                            scroll.set(next);
+                            // 描画中は描き直しを頼めないので、後で知らせる。
+                            cx.defer(move |cx| app.update(cx, |_, cx| cx.notify()));
+                        }
+                    }
                 },
             )
             .absolute()
+            .top_0()
+            .left_0()
             .size_full(),
         )
     }
@@ -538,6 +577,14 @@ impl PdfApp {
 
 #[cfg(test)]
 mod line_tests {
+    #[test]
+    fn the_caret_line_is_scrolled_into_view() {
+        assert_eq!(super::follow(0.0, 10.0, 12.0, 50.0), 0.0);
+        assert_eq!(super::follow(0.0, 60.0, 12.0, 50.0), 22.0);
+        assert_eq!(super::follow(22.0, -12.0, 12.0, 50.0), 10.0);
+        assert_eq!(super::follow(0.0, 5.0, 12.0, 8.0), 5.0);
+    }
+
     #[test]
     fn line_height_follows_the_box() {
         assert_eq!(super::line_px(false, 6.6, 11.0), 9.0);

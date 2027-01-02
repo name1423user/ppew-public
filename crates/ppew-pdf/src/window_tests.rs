@@ -1792,3 +1792,32 @@ fn window_buttons_and_fields_are_named_for_screen_readers() {
     win.keys("secondary-f");
     win.spoken().has(Role::TextInput, "検索語");
 }
+
+#[test]
+fn window_form_multiline_field_follows_the_caret() {
+    let path = desk("form-scroll").join("f.pdf");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (a) /Rect [20 190 200 220] /DA (/Helv 10 Tf 0 g) >>".to_string(),
+    ]);
+    std::fs::write(&path, pdf).unwrap();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    let at = on_page(&win, 100., 95.);
+    double_click(&mut win, at);
+    win.typ("a");
+    for _ in 0..6 {
+        win.keys("enter");
+        win.typ("b");
+    }
+    let s = win.read(|v| {
+        (
+            v.field == crate::Field::Form,
+            v.form.edit.text().to_string(),
+            v.form.edit.cursor(),
+            v.form.scroll.get(),
+        )
+    });
+    assert!(s.3 > 0.0, "{s:?}");
+}

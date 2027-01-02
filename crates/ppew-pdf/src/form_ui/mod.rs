@@ -2,7 +2,9 @@
 //! 値は画面の状態に持ち、保存（自動保存・⌘S）のときに `save_form_values` に渡す。JavaScript は実行しないので、
 //! 計算・検証は動かず値は入力したまま。
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use ppew_pdfcore::form::{FieldInfo, FormInfo};
 use ppew_pdfcore::model::{Entry, FieldKind, FormField};
@@ -77,6 +79,8 @@ pub struct FormState {
     pub annots_cut: bool,
     /// 文字欄の編集中の文字。
     pub edit: LineInput,
+    /// 編集中の複数行の欄を、上へ送っている量（px）。カーソルに合わせる。
+    pub scroll: Rc<Cell<f32>>,
     /// 画面に反映した記入のうち、編集の履歴（`History`）にまだ入れていないもの（欄の番号, 値）。
     pub queued: Vec<(usize, String)>,
     /// 欄の色を消しているか（画面の表示だけ。PDF には書かない）。
