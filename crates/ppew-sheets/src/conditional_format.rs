@@ -372,9 +372,61 @@ pub fn ranges_text(ranges: &[CellRange]) -> String {
         .join(" ")
 }
 
-/// 一覧の1行の説明（優先順位・範囲・種類）。
+/// 一覧の1行の説明（優先順位・範囲・種類・条件）。
 pub fn rule_label(info: &CfRuleInfo) -> String {
-    format!("{}. {}  {}", info.priority, info.sqref, info.kind)
+    let condition = match &info.rule {
+        Some(CfRuleSpec::CellValue {
+            op, value, value2, ..
+        }) => match value2 {
+            Some(v2) if two_values(*op) => {
+                let side = if *op == CfOp::Between {
+                    "の間"
+                } else {
+                    "の外"
+                };
+                format!(" {value}〜{v2} {side}")
+            }
+            _ => {
+                let name = CF_OPS.iter().find(|o| o.0 == *op).map_or("", |o| o.1);
+                format!(" {name} {value}")
+            }
+        },
+        Some(CfRuleSpec::TopBottom {
+            bottom,
+            rank,
+            percent,
+            ..
+        }) => {
+            let side = if *bottom { "下位" } else { "上位" };
+            let unit = if *percent { "%" } else { "" };
+            format!(" {side} {rank}{unit}")
+        }
+        Some(CfRuleSpec::Formula { formula, .. }) => format!(" {formula}"),
+        _ => String::new(),
+    };
+    format!(
+        "{}. {}  {}{condition}",
+        info.priority, info.sqref, info.kind
+    )
+}
+
+/// 一覧の行に出す色の見本（塗り, 文字色）。データバー・カラースケールは色を塗りとして並べる。
+pub fn rule_colors(info: &CfRuleInfo) -> Vec<(Option<u32>, Option<u32>)> {
+    match &info.rule {
+        Some(
+            CfRuleSpec::CellValue { style, .. }
+            | CfRuleSpec::TopBottom { style, .. }
+            | CfRuleSpec::Formula { style, .. },
+        ) => (style.fill.is_some() || style.text_color.is_some())
+            .then_some((style.fill, style.text_color))
+            .into_iter()
+            .collect(),
+        Some(CfRuleSpec::DataBar { color, .. }) => vec![(Some(*color), None)],
+        Some(CfRuleSpec::ColorScale { colors }) => {
+            colors.iter().map(|c| (Some(*c), None)).collect()
+        }
+        None => Vec::new(),
+    }
 }
 
 /// 右パネルの条件付き書式の欄。
@@ -713,7 +765,12 @@ mod tests {
         let rules = b.cond_rules();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].kind, "セルの値");
-        assert!(rule_label(&rules[0]).starts_with("1. "));
+        let label = rule_label(&rules[0]);
+        assert!(
+            label.starts_with("1. ") && label.ends_with("セルの値 ＞ 0"),
+            "{label}"
+        );
+        assert_eq!(rule_colors(&rules[0]), [(DEFAULT_STYLE.fill, None)]);
         // 画面に反映: 1 は塗られ、-1 は塗られない
         assert_eq!(
             b.src().style(0, c).bg,
