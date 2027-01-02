@@ -385,3 +385,23 @@ fn bare_freetext_is_drawn_and_wraps_at_its_box() {
     // 2行目より下にも字がある（折り返した）。
     assert!(ink.iter().any(|&(_, y)| y < 475));
 }
+
+#[test]
+fn bare_ink_and_line_are_not_stretched_to_their_rect() {
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    for a in [
+        dictionary! { "Type" => "Annot", "Subtype" => "Ink", "Rect" => n(&[0, 0, 500, 700]),
+        "InkList" => vec![n(&[100, 100, 150, 150])] },
+        dictionary! { "Type" => "Annot", "Subtype" => "Line", "Rect" => n(&[0, 0, 500, 700]),
+        "L" => n(&[100, 100, 150, 150]) },
+    ] {
+        let ink = ink_of_bare(a);
+        assert!(!ink.is_empty());
+        assert!(
+            ink.iter()
+                .all(|&(x, y)| (98..=152).contains(&x) && (98..=152).contains(&y)),
+            "{:?}",
+            ink.first()
+        );
+    }
+}

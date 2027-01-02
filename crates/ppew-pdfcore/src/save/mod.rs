@@ -1372,6 +1372,7 @@ fn add_appearances(
                 let rect = [a.rect];
                 let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
                 let rotate = page_rotation(inc.get_prev_documents(), page);
+                let mut d = dict.clone();
                 let ap = if a.kind == AnnotationKind::FreeText {
                     let Ok(Some(ap)) = bare_freetext(inc, dict, a, rotate) else {
                         continue;
@@ -1381,13 +1382,16 @@ fn add_appearances(
                     let Some(spec) = spec_for(a, style, &rect) else {
                         continue;
                     };
-                    let Ok((_, Some(ap))) = annot_dict(a, &spec, page, rotate) else {
+                    let Ok((_, Some(mut ap))) = annot_dict(a, &spec, page, rotate) else {
                         continue;
                     };
+                    // 閲覧側は BBox を /Rect に引き伸ばすので、両方を同じ枠にする（手書き・線の形が動かない）。
+                    let both = cover(&ap, norm(a.rect));
+                    ap.dict.set("BBox", reals(&both));
+                    d.set("Rect", reals(&both));
                     ap
                 };
                 let ap = inc.new_document.add_object(ap);
-                let mut d = dict.clone();
                 d.set("AP", dictionary! { "N" => ap });
                 inc.new_document.objects.insert(id, d.into());
             }
@@ -1395,6 +1399,19 @@ fn add_appearances(
         })
         .map_err(SaveError::from)
     })
+}
+
+/// `st` の BBox と `rect` の両方を含む枠。
+fn cover(st: &Stream, rect: [f32; 4]) -> [f32; 4] {
+    let mut out = rect;
+    let Ok(b) = st.dict.get(b"BBox").and_then(Object::as_array) else {
+        return out;
+    };
+    for (i, v) in b.iter().take(4).enumerate() {
+        let v = v.as_float().unwrap_or(out[i]);
+        out[i] = if i < 2 { out[i].min(v) } else { out[i].max(v) };
+    }
+    out
 }
 
 /// 見た目の無い文字の注釈の、表示用の見た目。枠は変えず、枠の幅で折り返す。中身が空なら `None`。
