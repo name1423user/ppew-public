@@ -295,6 +295,37 @@ pub(crate) fn new_list_def(num: &mut Numbering, ordered: bool) -> u32 {
     num_id
 }
 
+/// 定義の無い段へ下げると記号も字下げも消えるので、一番近い浅い段を写して足す。
+fn add_level(num: &mut Numbering, num_id: u32, level: u32) {
+    let Some(abs) = num.nums.iter().find(|n| n.id == num_id).map(|n| n.abstract_id) else {
+        return;
+    };
+    let Some(a) = num.abstracts.iter_mut().find(|a| a.id == abs) else {
+        return;
+    };
+    if a.levels.iter().any(|l| l.level == level) {
+        return;
+    }
+    let Some(mut new) = a
+        .levels
+        .iter()
+        .filter(|l| l.level < level)
+        .max_by_key(|l| l.level)
+        .cloned()
+    else {
+        return;
+    };
+    new.text = new
+        .text
+        .replace(&format!("%{}", new.level + 1), &format!("%{}", level + 1));
+    // 記号フォントの字は、写した段にはフォントが付かないので普通の記号にする。
+    if new.text.chars().any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)) {
+        new.text = "•".into();
+    }
+    new.level = level;
+    a.levels.push(new);
+}
+
 impl Editor {
     fn map_paras(
         &mut self,
@@ -377,11 +408,39 @@ impl Editor {
         to: usize,
         delta: i32,
     ) -> Result<(), EditError> {
+        let mut num = self.document().numbering.clone();
+        let doc = self.document();
+        for b in doc.body.get(from..=to).unwrap_or_default() {
+            if let Block::Paragraph(p) = b
+                && let Some(r) = doc.numbering_of(p)
+            {
+                let level = r.level.saturating_add_signed(delta).min(MAX_LEVEL);
+                add_level(&mut num, r.num_id, level);
+            }
+        }
         self.map_paras(from, to, |doc, p| {
             if let Some(mut r) = doc.numbering_of(p) {
                 r.level = r.level.saturating_add_signed(delta).min(MAX_LEVEL);
                 p.numbering = Some(r);
             }
-        })
+        })?;
+        self.set_numbering(num);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    #[test]
+    fn shifting_into_an_undefined_level_keeps_the_mark() {
+        let mut ed = Editor::new(Document::new_blank());
+        ed.start_list(0, 0, false).unwrap();
+        let mut num = ed.document().numbering.clone();
+        num.abstracts[0].levels.truncate(1);
+        ed.set_numbering(num);
+        ed.shift_list_level(0, 0, 1).unwrap();
+        assert_eq!(labels(ed.document())[0].as_deref(), Some("・"));
     }
 }
