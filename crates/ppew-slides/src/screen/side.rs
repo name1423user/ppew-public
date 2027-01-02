@@ -580,10 +580,7 @@ impl Viewer {
                         f64::from(r.delay_ms) / 1000.0,
                         f64::from(r.duration_ms) / 1000.0
                     )))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.anim_open = (v.anim_open != Some(i)).then_some(i);
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |v, _, _, cx| v.press_animation_row(i, cx))),
             );
             if r.unsupported {
                 item = item.child(note(ap::UNSUPPORTED));
