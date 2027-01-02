@@ -1374,8 +1374,39 @@ fn add_appearances(
     limits: &Limits,
     missing: &[(lopdf::ObjectId, &Dictionary, &Annotation)],
 ) -> Result<Vec<u8>, SaveError> {
-    one(data, password, limits, |inc| {
-        guard(|| {
+    // 編集を断る文書（権限の制限・壊れた索引）は追記できないので、丸ごと書いた写しにする。
+    one(data, password, limits, |inc| appear(inc, missing))
+        .or_else(|_| rewritten_copy(data, password, limits, missing))
+}
+
+/// [`add_appearances`] の追記できない文書の版。画面に描くだけで保存しないので、復号して書いてよい。
+fn rewritten_copy(
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+    missing: &[(lopdf::ObjectId, &Dictionary, &Annotation)],
+) -> Result<Vec<u8>, SaveError> {
+    let doc = open_lopdf(data, password.unwrap_or(""), limits)?;
+    let mut inc = IncrementalDocument::create_from(Vec::new(), doc);
+    appear(&mut inc, missing)?;
+    let mut full = inc.get_prev_documents().clone();
+    full.objects
+        .extend(std::mem::take(&mut inc.new_document.objects));
+    full.max_id = inc.new_document.max_id;
+    full.encryption_state = None;
+    for key in [&b"Encrypt"[..], b"Prev", b"XRefStm"] {
+        full.trailer.remove(key);
+    }
+    let mut out = Vec::with_capacity(data.len());
+    guard(|| Ok(full.save_to(&mut out)))?.map_err(|_| SaveError::Unsupported)?;
+    Ok(out)
+}
+
+fn appear(
+    inc: &mut IncrementalDocument,
+    missing: &[(lopdf::ObjectId, &Dictionary, &Annotation)],
+) -> Result<(), SaveError> {
+    guard(|| {
             let pages: Vec<_> = inc.get_prev_documents().page_iter().collect();
             for &(id, dict, a) in missing {
                 let Some(&page) = pages.get(a.page) else {
@@ -1407,10 +1438,9 @@ fn add_appearances(
                 d.set("AP", dictionary! { "N" => ap });
                 inc.new_document.objects.insert(id, d.into());
             }
-            Ok(())
-        })
-        .map_err(SaveError::from)
+        Ok(())
     })
+    .map_err(SaveError::from)
 }
 
 /// `st` の BBox と `rect` の両方を含む枠。

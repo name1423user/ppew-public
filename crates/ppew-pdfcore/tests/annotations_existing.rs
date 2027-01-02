@@ -456,3 +456,50 @@ fn long_notes_and_many_strokes_are_read_and_over_the_limit_is_reported() {
         (1, false)
     );
 }
+
+/// 編集が制限された PDF（追記できない）でも、見た目の無い注釈は画面用の写しに描く。
+#[test]
+fn restricted_documents_still_draw_bare_annotations() {
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    let first = doc.get_pages()[&1];
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let hl = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Highlight",
+    "Rect" => n(&[50, 100, 150, 130]), "C" => n(&[1, 1, 0]) });
+    doc.get_dictionary_mut(first)
+        .unwrap()
+        .set("Annots", vec![Object::from(hl)]);
+    let id = Object::string_literal("0123456789abcdef");
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "owner",
+        user_password: "",
+        key_length: 128,
+        permissions: lopdf::Permissions::PRINTABLE,
+    })
+    .unwrap();
+    doc.encrypt(&state).unwrap();
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+
+    let limits = Limits::default();
+    let (list, copy, _) = load_annotations_for_view(&data, None, &limits).unwrap();
+    assert_eq!(list.len(), 1);
+    let copy = copy.unwrap();
+    // パスワードで開いた文書は、写しも同じパスワードで開く。
+    ppew_pdfcore::load::open_hayro_with_password(copy.clone(), "x".to_owned().into(), &limits)
+        .unwrap();
+    let pdf = open_hayro(copy, "", &limits).unwrap();
+    let p = render_page(&pdf, 0, 1.0, &limits).unwrap();
+    let h = p.height as usize;
+    let drawn = (100..130).flat_map(|y| (50..150).map(move |x| (x, y)));
+    assert!(
+        drawn
+            .filter(|&(x, y): &(usize, usize)| {
+                let at = ((h - 1 - y) * p.width as usize + x) * 4;
+                p.rgba[at..at + 3] != [255, 255, 255]
+            })
+            .count()
+            > 0
+    );
+}
