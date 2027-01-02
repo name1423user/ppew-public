@@ -2415,3 +2415,30 @@ fn tab_moves_from_find_to_the_replace_field() {
     let fields = app.read(|v| v.find.as_ref().map(|f| (f.query.clone(), f.with.clone())));
     assert_eq!(fields, Some(("abc".into(), "xyz".into())));
 }
+
+/// 印を押すと、下の方のコメントまで右の一覧が送られる（79）。
+#[test]
+fn comment_marker_scrolls_the_list_to_that_comment() {
+    let mut app = App::new("comment-scroll");
+    app.update(|v, _, cx| {
+        for i in 0..30 {
+            let Phase::Ready(doc) = &v.phase else {
+                panic!("資料が開いていない");
+            };
+            let op = ppew_slides::comments_panel::insert_op(
+                &doc.presentation,
+                0,
+                &format!("c{i}"),
+                "a",
+                std::time::SystemTime::now(),
+            )
+            .unwrap();
+            v.edit(vec![op], cx);
+        }
+    });
+    app.settle();
+    app.update(|v, _, cx| v.reveal_comment(0, 29, cx));
+    app.settle();
+    let y = app.read(|v| v.comment_scroll.offset().y);
+    assert!(y < px(0.), "{y:?}");
+}

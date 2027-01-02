@@ -392,6 +392,8 @@ pub struct Viewer {
     notes_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// ノート欄のスクロールと、最後に見えるようにしたカーソルの位置。
     notes_scroll: gpui::ScrollHandle,
+    /// コメントの一覧の送り。
+    comment_scroll: ScrollHandle,
     notes_caret: Option<ppew_core::edit::TextPos>,
     /// 印を押して一覧で強調するコメント（M8-T03d）。
     comment_focus: comments_panel::Focus,
@@ -513,6 +515,7 @@ impl Viewer {
             notes: Default::default(),
             notes_bounds: Rc::default(),
             notes_scroll: gpui::ScrollHandle::new(),
+            comment_scroll: ScrollHandle::new(),
             notes_caret: None,
             comment_focus: Default::default(),
             started: Instant::now(),

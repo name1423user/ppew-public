@@ -59,43 +59,46 @@ impl Viewer {
                         cx.notify();
                     })),
             );
-        let body = div()
-            .id("side-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .children(match tab {
-                SideTab::Format => {
-                    let mut sections = self.format_sections(doc, cx);
-                    if let Some(s) = self.linked_section(doc, cx) {
-                        sections.insert(0, s);
+        // コメントの一覧は自分で送る（印を押した時に該当へ送るため）。
+        let body = match tab {
+            SideTab::Comments => self.comments_body(doc, cx).into_any_element(),
+            _ => div()
+                .id("side-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(match tab {
+                    SideTab::Motion => self.motion_sections(doc, cx),
+                    _ => {
+                        let mut sections = self.format_sections(doc, cx);
+                        if let Some(s) = self.linked_section(doc, cx) {
+                            sections.insert(0, s);
+                        }
+                        sections
                     }
-                    sections
-                }
-                SideTab::Motion => self.motion_sections(doc, cx),
-                SideTab::Comments => vec![self.comments_body(doc, cx)],
-            });
+                })
+                .into_any_element(),
+        };
         menu_bar(side::panel()).h_full().child(head).child(body)
     }
 
     /// 閲覧モードの右の欄（コメントの一覧だけ。書き換えの入口は出さない。AC-042）。
     pub(super) fn reader_side(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
-        menu_bar(side::panel()).h_full().child(
-            div()
-                .id("reader-comments")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(self.comments_body(doc, cx)),
-        )
+        menu_bar(side::panel())
+            .h_full()
+            .child(self.comments_body(doc, cx))
     }
 
-    fn comments_body(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
-        div()
+    fn comments_body(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        self.comments_section(doc, cx)
+            .id("comments-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.comment_scroll)
             .px(px(16.))
             .py(px(8.))
             .text_size(px(12.))
-            .child(self.comments_section(doc, cx))
     }
 
     /// 数値の欄。押すと入力欄になり、Enter で当てる（Esc で取り消し）。
