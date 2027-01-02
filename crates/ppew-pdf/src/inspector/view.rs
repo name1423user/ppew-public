@@ -354,9 +354,10 @@ impl PdfApp {
         if all > 0 && (kind == Kind::Field || self.tool_tab == screen::ToolTab::Form) {
             top = top.child(progress_section(done, all).flex_none());
         }
-        // 注釈の一覧は下の決まった場所に置く。上の設定の高さが変わっても、押した行が動かない。
-        let panel = if kind == Kind::Annotation || self.tool_tab == ToolTab::Annot {
-            panel.child(top.h(relative(0.5)).flex_none()).child(
+        // 注釈があるときは一覧を下の決まった場所に置く。上の設定の高さが変わっても、押した行が動かない。
+        let listed = kind == Kind::Annotation || self.tool_tab == ToolTab::Annot;
+        let panel = if listed && !self.annot.listed().is_empty() {
+            panel.child(top.h(px(320.))).child(
                 div()
                     .id("panel-list")
                     .flex_1()
@@ -364,6 +365,8 @@ impl PdfApp {
                     .overflow_y_scroll()
                     .child(self.annot_list(cx)),
             )
+        } else if listed {
+            panel.child(top.child(self.annot_list(cx).flex_none()))
         } else {
             panel.child(top)
         };

@@ -1855,7 +1855,7 @@ fn shared_page_is_shown_twice_and_edits_hit_the_right_page() {
 }
 
 #[path = "fixtures.rs"]
-#[allow(dead_code, clippy::disallowed_methods)]
+#[allow(dead_code)]
 mod fx;
 
 /// 大きい添付があっても本文は開く（添付は取り出すまで展開しない）。添付でない物は今までどおり断る。
