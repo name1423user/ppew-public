@@ -581,13 +581,38 @@ impl Book {
         if let Some(d) = &book.doc {
             book.hidden = sheet_tabs::hidden_of(&d.wb, book.sheets.len());
         }
-        // 開いたとき表示中のシートが非表示なら、最初の見えるシートを出す。
-        book.active = sheet_tabs::nearest_shown(&book.hidden, book.sheets.len(), 0);
+        // 最後に見ていたシートと場所から始める。そのシートが非表示・無ければ見えるシートの先頭。
+        let view = book.doc.as_ref().and_then(|d| d.wb.opening_view());
+        let at = view.map_or(0, |v| v.sheet as usize);
+        book.active = sheet_tabs::nearest_shown(&book.hidden, book.sheets.len(), at);
+        if let Some(v) = view.filter(|v| v.sheet as usize == book.active) {
+            book.restore_view(v);
+        }
         book.notice = [ui_layout::notice_text(warnings), unsupported, fonts_note]
             .into_iter()
             .flatten()
             .reduce(|a, b| format!("{a}　{b}"));
         Some(book)
+    }
+
+    /// ファイルに書いてあった選んだセルと左上の見え方にする。
+    fn restore_view(&mut self, v: ppew_sml::OpeningView) {
+        // 表の外を指すおかしなファイルは端に収める。
+        let n = |(r, c): (i32, i32)| {
+            let r = usize::try_from(r).unwrap_or(0).min(1_048_575);
+            (r, usize::try_from(c).unwrap_or(0).min(16_383))
+        };
+        let (cell, top) = (n(v.cell), n(v.top_left));
+        self.state.sel = cell;
+        self.grow_to((cell.0.max(top.0), cell.1.max(top.1)));
+        let (fr, fc) = self.panes();
+        let src = self.src();
+        let (ra, ca) = (src.row_axis(), src.col_axis());
+        let scroll = (
+            (ca.start(top.1) - ca.start(fc)).max(0.0),
+            (ra.start(top.0) - ra.start(fr)).max(0.0),
+        );
+        self.state.scroll = scroll;
     }
 
     /// 表示中のシート（active が範囲外なら最後のシート）。シートは 1 つ以上ある前提。
@@ -4110,6 +4135,19 @@ mod tests {
             .unwrap_or_else(|| panic!("置けるはず"));
         assert!(above, "{y}");
         assert_eq!(y, HDR_H + b.src().row_axis().start(last));
+    }
+
+    #[test]
+    fn restore_view_selects_and_scrolls_to_the_saved_place() {
+        let mut b = fixture_book("calc_basic.xlsx");
+        b.restore_view(ppew_sml::OpeningView {
+            sheet: 0,
+            cell: (499, 2),
+            top_left: (479, 0),
+        });
+        assert_eq!(b.state.sel, (499, 2));
+        assert_eq!(b.state.scroll, (0.0, b.src().row_axis().start(479)));
+        assert!(b.src().rows() >= 500);
     }
 
     #[test]

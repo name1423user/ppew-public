@@ -41,6 +41,7 @@ mod table_names;
 mod text;
 mod untouched;
 mod view_save;
+pub use view_save::OpeningView;
 mod whatif;
 mod xls;
 pub use chart::{
@@ -423,6 +424,7 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
                 wb.keep_open_charts();
                 wb.read_pivots(&pkg, limits);
                 wb.read_precision(&pkg);
+                wb.history.opening = view_save::read_opening(&pkg);
                 wb
             })
             .map_err(OpenError::Xlsx)
@@ -1013,6 +1015,11 @@ impl Workbook {
     /// tint は IronCalc の計算（HSL を整数の百分率で丸めるので Excel と 1 ずれることがある）。
     pub fn sheet_tab_color(&self, sheet: u32) -> Option<u32> {
         self.rgb(&self.model.workbook.worksheet(sheet).ok()?.color)
+    }
+
+    /// ファイルに書いてある、最後に見ていた場所（.xlsx を開いた本だけ）。
+    pub fn opening_view(&self) -> Option<OpeningView> {
+        self.history.opening
     }
 
     pub fn sheet_names(&self) -> Vec<String> {
