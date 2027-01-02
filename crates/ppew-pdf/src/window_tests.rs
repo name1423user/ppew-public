@@ -1934,3 +1934,30 @@ fn window_merge_arrow_pressed_twice_keeps_moving_that_file() {
     win.press_at(at);
     assert_eq!(win.read(files)[2], first);
 }
+
+#[test]
+fn window_outline_list_shows_more_than_500() {
+    let (mut win, _dir) = opened("outline-more");
+    win.press("toggle-left");
+    win.update(|v, _, cx| {
+        v.tab = crate::ui_layout::LeftTab::Outline;
+        v.outline = crate::navigation::OutlineState::Ready(
+            (0..501)
+                .map(|i| crate::navigation::OutlineRow {
+                    title: format!("{i}"),
+                    page: Some(0),
+                    indent: 0.,
+                })
+                .collect(),
+        );
+        cx.notify();
+    });
+    win.settle();
+    assert!(!win.shown("outline-row-500"));
+    win.update(|v, _, cx| {
+        v.outline_more += 1;
+        cx.notify();
+    });
+    win.settle();
+    assert!(win.find("outline-row-500").is_some());
+}

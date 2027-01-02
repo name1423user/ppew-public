@@ -13,9 +13,6 @@ use crate::annotate_ui::{self, Prop};
 use crate::screen::{self, APP, ToolTab, note, tool_icon};
 use crate::{Field, PdfApp, State, ui_layout, view_mode};
 
-/// 一覧に出す件数の上限。
-const LIST_MAX: usize = 500;
-
 fn progress_section(done: usize, all: usize) -> Div {
     let rest = if done < all {
         format!("あと{}欄", all - done)
@@ -219,7 +216,8 @@ impl PdfApp {
                     .font_weight(FontWeight::BOLD),
             );
         let total = ids.len();
-        for i in ids.into_iter().take(LIST_MAX) {
+        let limit = ui_layout::LIST_STEP * (self.annots_more + 1);
+        for i in ids.into_iter().take(limit) {
             let a = &self.annot.model.annotations[i].value;
             let on = self.annot.selected == Some(i);
             let row: Stateful<Div> = button::button(
@@ -260,7 +258,15 @@ impl PdfApp {
             button::normal("ann-summary", "まとめる", APP)
                 .on_click(cx.listener(|app, _, _, cx| app.summary_open(cx)))
         }))
-        .children(ui_layout::more_note(total, LIST_MAX).map(note))
+        .children(ui_layout::more_note(total, limit).map(note))
+        .children((total > limit).then(|| {
+            button::normal("ann-show-more", "さらに表示", APP).on_click(cx.listener(
+                |app, _, _, cx| {
+                    app.annots_more += 1;
+                    cx.notify();
+                },
+            ))
+        }))
     }
 
     /// いま選んでいる物の種類（注釈 > フォームの欄 > ページ）。

@@ -249,6 +249,9 @@ struct PdfApp {
     preflight: preflight_ui::Ui,
     /// GPUI に描かせた画像（画像の id → 画像）。使わなくなったら `release_images` が手放す。
     drawn: std::collections::HashMap<u64, Arc<gpui::Image>>,
+    /// しおり・注釈の一覧で「さらに表示」を押した回数。
+    outline_more: usize,
+    annots_more: usize,
 }
 
 /// 退避のファイル（PDF と、足せなかったときの .txt）を消す。
@@ -341,6 +344,8 @@ impl PdfApp {
             peek: Default::default(),
             preflight: Default::default(),
             drawn: Default::default(),
+            outline_more: 0,
+            annots_more: 0,
         }
     }
 
