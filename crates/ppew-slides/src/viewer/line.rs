@@ -3,7 +3,7 @@
 //! 入力欄は1つだけ同時に開く（`Viewer::line`）。打った文字と IME は `Viewer` の入力の経路
 //! （`EntityInputHandler`、`text.rs`）から、開いている入力欄へ回す。中身の決まりは `ui::line_input`。
 
-use ppew_ui::line_input::halves;
+use ppew_ui::line_input::{halves, with_caret};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -424,6 +424,41 @@ impl Viewer {
                         .child(after),
                 )
             })
+            .child(
+                canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    /// `line_view` の折り返す版（カーソルは文字 │ で挟む）。
+    pub(super) fn wrapped_line_view(&self, placeholder: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let Some(line) = &self.line else {
+            return div();
+        };
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        let cell = line.bounds.clone();
+        let shown = if line.input.text().is_empty() {
+            div()
+                .text_color(theme::TEXT_MUTED)
+                .child(format!("\u{2502}{placeholder}"))
+        } else {
+            div()
+                .text_color(theme::TEXT)
+                .child(with_caret(&line.input, theme::SLIDES.tint))
+        };
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
+            .child(shown)
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),

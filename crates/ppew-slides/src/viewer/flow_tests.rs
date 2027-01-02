@@ -2442,3 +2442,19 @@ fn comment_marker_scrolls_the_list_to_that_comment() {
     let y = app.read(|v| v.comment_scroll.offset().y);
     assert!(y < px(0.), "{y:?}");
 }
+
+/// コメントの欄は長い文を折り返して下へ伸びる（80）。
+#[test]
+fn long_comment_input_wraps() {
+    let mut app = App::new("comment-wrap");
+    app.update(|v, _, cx| {
+        v.show_comments(cx);
+        v.open_line(super::line::LineTarget::Comment, "", cx);
+    });
+    app.settle();
+    let one = app.find("comment-input").unwrap().size.height;
+    app.typ(&"長いコメント".repeat(8));
+    app.settle();
+    let many = app.find("comment-input").unwrap().size.height;
+    assert!(many > one, "{one:?} {many:?}");
+}
