@@ -4,8 +4,8 @@ use std::borrow::Cow;
 
 use parley::{
     Affinity, Alignment, AlignmentOptions, Cluster, Cursor, FontFamily, FontFamilyName, FontStyle,
-    FontWeight, IndentOptions, Layout, LineHeight, PositionedLayoutItem, StyleProperty,
-    TextWrapMode,
+    FontWeight, IndentOptions, Layout, LineHeight, OverflowWrap, PositionedLayoutItem,
+    StyleProperty, TextWrapMode,
 };
 
 use crate::display_list::{DisplayItem, Glyph, Paint, Point, Size};
@@ -200,6 +200,8 @@ fn build(
         builder.push_default(s);
     }
     builder.push_default(StyleProperty::LineHeight(line_height));
+    // 枠より長い語は途中で折る（PowerPoint と同じ）。表のセルでは隣に隠れない。
+    builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
     if !wrap {
         builder.push_default(StyleProperty::TextWrapMode(TextWrapMode::NoWrap));
     }
