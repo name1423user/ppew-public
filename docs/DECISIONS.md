@@ -1005,3 +1005,8 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - `ppew-core`: `RunProps` に `strike`・`baseline`、`LoadWarningKind::VerticalText`、`layout::Ink` を色と上下位置を持つ構造体に（210〜212）。`ppew-sml`: `CsvSaveInfo.newline`、`Workbook::has_rules`（347・191）、`Workbook::formula_error`（47）。
 - 理由: 画面・PDF・保存が同じ情報を要る。捨てた案: アプリ側だけで持つ（PDF と画面がずれる）。
 - 縦書き（211）は横書きのまま知らせる。縦書きの表示は機能追加になるので作らない。
+
+## D-221 残り233件の直し（第1便）で足した公開 API と依存（仮決め・自走、2027-01-03）
+
+- `ppew-core`: `PdfLink`・`PageLinks`・`export_pdf_with_links`（243）、`chart_display_list_with_axis_titles`（198）。`ppew-writer` に workspace 既存の `unicode-segmentation`（228）。`vendor/ironcalc_base` の日付関数は空のセルを 0 とする（195）。
+- 理由: 追加だけで既存の呼び出しを変えない。捨てた案: 既存の関数に引数を足す。
