@@ -149,7 +149,7 @@ fn trend(ys: &[f64], x: f64, step: f64) -> f64 {
 }
 
 /// Excel の日付のシリアル値（1900/3/1 以降）と (年, 月, 日)。
-fn serial_to_ymd(serial: i64) -> (i64, i64, i64) {
+pub(crate) fn serial_to_ymd(serial: i64) -> (i64, i64, i64) {
     // 1899/12/30 が 0（1900/2/29 の誤りは 3/1 以降には効かない）。Howard Hinnant の civil_from_days
     let z = serial - 25_569 + 719_468; // 1970/1/1 からの日数 + 0000/3/1 起点
     let era = z.div_euclid(146_097);
@@ -162,7 +162,7 @@ fn serial_to_ymd(serial: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-fn ymd_to_serial(y: i64, m: i64, d: i64) -> i64 {
+pub(crate) fn ymd_to_serial(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

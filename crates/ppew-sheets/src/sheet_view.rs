@@ -279,6 +279,26 @@ struct Pick {
     dragging: bool,
 }
 
+/// 入力中の窓の1行と、上下の余白・枠の高さ（px。置く向きを決める見積もり）。
+const POPUP_ROW: f32 = 20.0;
+const POPUP_PAD: f32 = 10.0;
+
+impl Popup {
+    fn height(&self) -> f32 {
+        let lines = match self {
+            Popup::Suggest(names, _) => names.len(),
+            Popup::Hint(_) => 1,
+            // 幅 240px に日本語が16字ほど。
+            Popup::Message(title, text) => [title, text]
+                .iter()
+                .flat_map(|s| s.lines())
+                .map(|l| l.chars().count().div_ceil(16).max(1))
+                .sum(),
+        };
+        lines as f32 * POPUP_ROW + POPUP_PAD
+    }
+}
+
 /// 関数の候補の窓に一度に出す数。
 const MENU_ROWS: usize = 10;
 
@@ -289,6 +309,8 @@ pub enum Popup {
     Suggest(Vec<&'static str>, usize),
     /// 引数の説明（太字の印つきの断片）。
     Hint(Vec<(String, bool)>),
+    /// 入力規則の入力時のメッセージ（題, 本文）。
+    Message(String, String),
 }
 
 impl CellEdit {
@@ -559,13 +581,38 @@ impl Book {
         if let Some(d) = &book.doc {
             book.hidden = sheet_tabs::hidden_of(&d.wb, book.sheets.len());
         }
-        // 開いたとき表示中のシートが非表示なら、最初の見えるシートを出す。
-        book.active = sheet_tabs::nearest_shown(&book.hidden, book.sheets.len(), 0);
+        // 最後に見ていたシートと場所から始める。そのシートが非表示・無ければ見えるシートの先頭。
+        let view = book.doc.as_ref().and_then(|d| d.wb.opening_view());
+        let at = view.map_or(0, |v| v.sheet as usize);
+        book.active = sheet_tabs::nearest_shown(&book.hidden, book.sheets.len(), at);
+        if let Some(v) = view.filter(|v| v.sheet as usize == book.active) {
+            book.restore_view(v);
+        }
         book.notice = [ui_layout::notice_text(warnings), unsupported, fonts_note]
             .into_iter()
             .flatten()
             .reduce(|a, b| format!("{a}　{b}"));
         Some(book)
+    }
+
+    /// ファイルに書いてあった選んだセルと左上の見え方にする。
+    fn restore_view(&mut self, v: ppew_sml::OpeningView) {
+        // 表の外を指すおかしなファイルは端に収める。
+        let n = |(r, c): (i32, i32)| {
+            let r = usize::try_from(r).unwrap_or(0).min(1_048_575);
+            (r, usize::try_from(c).unwrap_or(0).min(16_383))
+        };
+        let (cell, top) = (n(v.cell), n(v.top_left));
+        self.state.sel = cell;
+        self.grow_to((cell.0.max(top.0), cell.1.max(top.1)));
+        let (fr, fc) = self.panes();
+        let src = self.src();
+        let (ra, ca) = (src.row_axis(), src.col_axis());
+        let scroll = (
+            (ca.start(top.1) - ca.start(fc)).max(0.0),
+            (ra.start(top.0) - ra.start(fr)).max(0.0),
+        );
+        self.state.scroll = scroll;
     }
 
     /// 表示中のシート（active が範囲外なら最後のシート）。シートは 1 つ以上ある前提。
@@ -1203,6 +1250,10 @@ impl Book {
 
     /// 入力中に出す窓（関数の候補が先、無ければ引数の説明）。
     pub fn popup(&self) -> Option<Popup> {
+        self.formula_popup().or_else(|| self.input_message())
+    }
+
+    fn formula_popup(&self) -> Option<Popup> {
         let e = self.edit.as_ref()?;
         if let Some((_, list)) = e.suggestions() {
             let sel = e.menu_sel();
@@ -1223,16 +1274,60 @@ impl Book {
         Some(Popup::Hint(fi::hint_parts(f, i)))
     }
 
-    /// 窓を出す位置（表の左上から）: 編集中のセルの左下。別のシートを見ているときは表の左上。
+    /// 選んだ（編集中の）セルの入力時のメッセージ。候補の一覧やグラフを選んでいる間は出さない。
+    fn input_message(&self) -> Option<Popup> {
+        if self.list_menu.is_some() || self.chart_sel.is_some() {
+            return None;
+        }
+        let (r, c) = match &self.edit {
+            Some(e) if e.sheet != self.active => return None,
+            Some(e) => e.at,
+            None => self.state.sel,
+        };
+        let (row, col) = (i32::try_from(r + 1).ok()?, i32::try_from(c + 1).ok()?);
+        let (_, v) = self
+            .doc
+            .as_ref()?
+            .wb
+            .validation_at(self.active as u32, row, col)?;
+        let shown = v.show_input && !(v.prompt_title.is_empty() && v.prompt.is_empty());
+        shown.then(|| Popup::Message(v.prompt_title.clone(), v.prompt.clone()))
+    }
+
+    /// 窓を出す位置（表の左上から）: 編集中（していなければ選んでいる）セルの左下。
+    /// 別のシートの式を編集しているときは表の左上。
+    ///
+    /// `popup_place` はこれを画面の px にして、下に入らなければセルの上に向ける:
+    /// (左, 下向きなら窓の上端・上向きなら窓の下端, 上向きか)。編集していないセルが見えなければ None。
+    pub fn popup_place(&self, p: &Popup, view: (f32, f32), z: f32) -> Option<(f32, f32, bool)> {
+        let (x, bottom) = self.popup_at();
+        let other = self.edit.as_ref().is_some_and(|e| e.sheet != self.active);
+        let (r, c) = self.edit.as_ref().map_or(self.state.sel, |e| e.at);
+        if self.edit.is_none() {
+            self.range_box((r, c, r, c), 0, view)
+                .filter(|b| b.w > 0.0 && b.h > 0.0)?;
+        }
+        let top = if other {
+            bottom
+        } else {
+            bottom - self.src().row_axis().size(r)
+        };
+        let below = (view.1 - bottom) * z;
+        let above = p.height() > below && (top - HDR_H) * z > below;
+        Some((x * z, if above { top } else { bottom } * z, above))
+    }
+
     pub fn popup_at(&self) -> (f32, f32) {
         let fallback = (HDR_W, HDR_H);
-        let Some(e) = self.edit.as_ref().filter(|e| e.sheet == self.active) else {
-            return fallback;
+        let (r, c) = match &self.edit {
+            Some(e) if e.sheet != self.active => return fallback,
+            Some(e) => e.at,
+            None => self.state.sel,
         };
         let (src, fz) = (self.src(), self.panes());
         (
-            self.state.col_x(src, fz, e.at.1),
-            self.state.row_y(src, fz, e.at.0) + src.row_axis().size(e.at.0),
+            self.state.col_x(src, fz, c),
+            self.state.row_y(src, fz, r) + src.row_axis().size(r),
         )
     }
 
@@ -1495,9 +1590,11 @@ impl Book {
             }
             CellKey::Goto { to, extend } => {
                 let (rows, cols) = self.src().used();
+                // 枠を固定していれば、固定の外の左上・左端へ（Excel と同じ。固定の中へ移ると表が送られない）。
+                let (fr, fc) = self.panes();
                 let at = match to {
-                    Goto::First => (0, 0),
-                    Goto::RowStart => (self.moving(extend).0, 0),
+                    Goto::First => (fr, fc),
+                    Goto::RowStart => (self.moving(extend).0, fc),
                     Goto::Last => (rows.saturating_sub(1), cols.saturating_sub(1)),
                 };
                 self.move_to(at, extend, vp);
@@ -4015,6 +4112,42 @@ mod tests {
         assert!(!b.pick_click((2, 2), false));
         assert!(!b.click_cell((2, 2), 1));
         assert_eq!((b.active, b.state.sel), (0, (11, 3)));
+    }
+
+    #[test]
+    fn formula_input_popup_goes_above_on_the_bottom_row() {
+        let mut b = fixture_book("calc_basic.xlsx");
+        let h = b.src().row_axis().size(0);
+        // 上の行は下へ、一番下に見えている行は上へ。
+        b.state.sel = (0, 0);
+        b.type_text(None, "=su");
+        let p = b.popup().unwrap_or_else(|| panic!("候補が出るはず"));
+        let (_, y, above) = b
+            .popup_place(&p, VP, 1.0)
+            .unwrap_or_else(|| panic!("置けるはず"));
+        assert_eq!((y, above), (HDR_H + h, false));
+        b.cancel_edit();
+        let last = 18;
+        b.state.sel = (last, 0);
+        b.type_text(None, "=su");
+        let (_, y, above) = b
+            .popup_place(&p, VP, 1.0)
+            .unwrap_or_else(|| panic!("置けるはず"));
+        assert!(above, "{y}");
+        assert_eq!(y, HDR_H + b.src().row_axis().start(last));
+    }
+
+    #[test]
+    fn restore_view_selects_and_scrolls_to_the_saved_place() {
+        let mut b = fixture_book("calc_basic.xlsx");
+        b.restore_view(ppew_sml::OpeningView {
+            sheet: 0,
+            cell: (499, 2),
+            top_left: (479, 0),
+        });
+        assert_eq!(b.state.sel, (499, 2));
+        assert_eq!(b.state.scroll, (0.0, b.src().row_axis().start(479)));
+        assert!(b.src().rows() >= 500);
     }
 
     #[test]

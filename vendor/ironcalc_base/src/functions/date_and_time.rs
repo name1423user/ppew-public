@@ -144,7 +144,7 @@ fn seconds_of_day(v: f64) -> i64 {
 // Generate DAY / MONTH / YEAR helpers – simply convert the serial number to a
 // NaiveDate and return the requested component as a number.
 macro_rules! date_part_fn {
-    ($name:ident, $method:ident) => {
+    ($name:ident, $method:ident, $at_zero:expr) => {
         pub(crate) fn $name(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
             if args.len() != 1 {
                 return CalcResult::new_args_number_error(cell);
@@ -152,14 +152,17 @@ macro_rules! date_part_fn {
             // Convert the serial number to a NaiveDate and return the requested
             // component. Broadcasts element-wise over ranges/arrays. Uses the free
             // function from_excel_date to avoid borrowing self in the closure.
-            self.apply_number_unary(
-                &args[0],
-                cell,
-                |f| match from_excel_date(f.floor() as i64) {
+            self.apply_number_unary(&args[0], cell, |f| {
+                let serial = f.floor() as i64;
+                // PPEW: Excel は数 0（空のセル）を 1900年1月0日とする（1904年起点の 0 は実在の日）。
+                if serial == 0 && date_offset() == 0 {
+                    return Ok($at_zero);
+                }
+                match from_excel_date(serial) {
                     Ok(date) => Ok(date.$method() as f64),
                     Err(_) => Err(Error::NUM),
-                },
-            )
+                }
+            })
         }
     };
 }
@@ -741,9 +744,9 @@ impl<'a> Model<'a> {
     // -----------------------------------------------------------------------
     // Auto-generated DATE part helpers (DAY / MONTH / YEAR)
     // -----------------------------------------------------------------------
-    date_part_fn!(fn_day, day);
-    date_part_fn!(fn_month, month);
-    date_part_fn!(fn_year, year);
+    date_part_fn!(fn_day, day, 0.0);
+    date_part_fn!(fn_month, month, 1.0);
+    date_part_fn!(fn_year, year, 1900.0);
 
     pub(crate) fn fn_eomonth(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         let args_count = args.len();

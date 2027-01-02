@@ -51,6 +51,7 @@ impl Workbook {
                         part: String::new(),
                         content: ChartContent::Chart(Chart::default()),
                         gridlines: false,
+                        axis_titles: Default::default(),
                     },
                     refs: Vec::new(),
                     spec: None,
@@ -71,6 +72,7 @@ impl Workbook {
                             format: Some(checked.ext),
                         }),
                         gridlines: false,
+                        axis_titles: Default::default(),
                     },
                     refs: Vec::new(),
                     spec: None,
@@ -231,6 +233,7 @@ impl Workbook {
         self.overlay(&mut chart, &refs);
         c.chart.content = ChartContent::Chart(chart);
         c.chart.gridlines = spec.gridlines;
+        c.chart.axis_titles = [spec.x_title.clone(), spec.y_title.clone()];
         c.refs = refs;
         c.spec = Some(spec);
         Ok(())

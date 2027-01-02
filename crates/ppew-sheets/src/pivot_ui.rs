@@ -139,7 +139,8 @@ pub fn item_text(v: &CacheValue) -> String {
     match v {
         CacheValue::Missing => "(空白)".into(),
         CacheValue::Number(n) => n.to_string(),
-        CacheValue::Text(s) | CacheValue::Error(s) | CacheValue::Date(s) => s.clone(),
+        CacheValue::Text(s) | CacheValue::Error(s) => s.clone(),
+        CacheValue::Date(s) => ppew_sml::date_label(s),
         CacheValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
     }
 }

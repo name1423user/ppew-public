@@ -30,6 +30,27 @@ const TOO_BIG: &str = "ピボットテーブルが大きすぎるため集計で
 
 type Rect = (i32, i32, i32, i32);
 
+/// 表示形式が年か日を出すか（引用符・`[…]`・`\x` の中は見ない）。
+fn is_date_format(fmt: &str) -> bool {
+    let (mut quoted, mut bracket, mut skip) = (false, false, false);
+    fmt.split(';').next().unwrap_or("").chars().any(|c| {
+        if skip {
+            skip = false;
+            return false;
+        }
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '[' => bracket = true,
+            ']' => bracket = false,
+            '\\' | '_' | '*' => skip = true,
+            'y' | 'Y' | 'd' | 'D' => return !bracket,
+            _ => {}
+        }
+        false
+    })
+}
+
 fn check_size(cells: u64) -> Result<(), String> {
     if cells > PIVOT_MAX_CELLS {
         return Err(TOO_BIG.to_string());
@@ -181,6 +202,18 @@ fn remap(
 impl Workbook {
     /// 元の範囲を今のセルから読み直したキャッシュ。戻り値は (キャッシュ, 古い→新しいフィールドの
     /// 番号, 見出しの列の数)。
+    /// 日付の表示形式のマスなら 1900年起点の数（1900/3/1 より前は数のまま）。
+    fn date_serial(&self, sheet: u32, r: i32, c: i32, n: f64) -> Option<f64> {
+        let fmt = self.model.get_style_for_cell(sheet, r, c).ok()?.num_fmt;
+        let offset = if self.model.workbook.settings.date1904 {
+            1462.0
+        } else {
+            0.0
+        };
+        let d = n + offset;
+        (is_date_format(&fmt) && (61.0..2_958_466.0).contains(&d)).then_some(d)
+    }
+
     fn refreshed_cache(
         &self,
         old: &PivotCache,
@@ -224,7 +257,10 @@ impl Workbook {
             let row = (c0..=c1)
                 .map(|c| match self.typed_value(s, r, c) {
                     Value::Empty => CacheValue::Missing,
-                    Value::Number(n) => CacheValue::Number(n),
+                    Value::Number(n) => match self.date_serial(s, r, c, n) {
+                        Some(d) => CacheValue::Date(crate::pivot::iso_date(d)),
+                        None => CacheValue::Number(n),
+                    },
                     Value::Text(t) => CacheValue::Text(t),
                     Value::Bool(b) => CacheValue::Bool(b),
                     // 循環の `#CIRC!` は Excel に無いので、Excel と同じく 0

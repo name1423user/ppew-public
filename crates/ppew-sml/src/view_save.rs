@@ -32,6 +32,67 @@ fn top<'a>(els: &'a [El], name: &str) -> Vec<&'a El> {
         .collect()
 }
 
+/// 最後に見ていた場所（どれも 0 始まり）: シート・選んだセル・左上に見えているセル。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpeningView {
+    pub sheet: u32,
+    pub cell: (i32, i32),
+    pub top_left: (i32, i32),
+}
+
+/// workbook.xml の activeTab と、そのシートの `<sheetView>` を読む（IronCalc はどちらも読み捨てる）。
+/// 固定した枠があれば、動く側の区画の選択と左上。読めなければ None（1枚目の A1 で開く）。
+pub(crate) fn read_opening(pkg: &ppew_core::package::Package) -> Option<OpeningView> {
+    use quick_xml::events::{BytesStart, Event};
+    let attr = |e: &BytesStart, k: &str| {
+        let a = e.try_get_attribute(k).ok().flatten()?;
+        String::from_utf8(a.value.into_owned()).ok()
+    };
+    let book = pkg.read_xml_part("/xl/workbook.xml").ok()?;
+    let mut r = quick_xml::Reader::from_reader(book.as_slice());
+    let tab = loop {
+        match r.read_event().ok()? {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"workbookView" => {
+                break attr(&e, "activeTab").map_or(Some(0), |v| v.parse::<usize>().ok())?;
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    };
+    // activeTab はグラフシートも数える。開いた本のシートの番号はワークシートだけ。
+    let paths = crate::save::book_sheet_paths(pkg).ok()?;
+    let path = paths.get(tab)?.as_ref()?;
+    let sheet = u32::try_from(paths.iter().take(tab).flatten().count()).ok()?;
+    let xml = pkg.read_xml_part(path).ok()?;
+    let mut r = quick_xml::Reader::from_reader(xml.as_slice());
+    let at = |s: String| crate::struct_save::parse_cell(&s).map(|(r, c)| (r - 1, c - 1));
+    let (mut top_left, mut pane, mut cell) = ((0, 0), None, (0, 0));
+    loop {
+        match r.read_event().ok()? {
+            Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref() {
+                b"sheetView" => top_left = attr(&e, "topLeftCell").and_then(at).unwrap_or((0, 0)),
+                b"pane" => {
+                    top_left = attr(&e, "topLeftCell").and_then(at).unwrap_or(top_left);
+                    pane = attr(&e, "activePane");
+                }
+                b"selection" if attr(&e, "pane") == pane => {
+                    cell = attr(&e, "activeCell").and_then(at).unwrap_or(cell);
+                }
+                b"sheetData" => break,
+                _ => {}
+            },
+            Event::End(e) if e.local_name().as_ref() == b"sheetView" => break,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Some(OpeningView {
+        sheet,
+        cell,
+        top_left,
+    })
+}
+
 /// `<pane>`（と選んだセル）の中身。固定なしなら空。
 fn pane_xml(p: &str, rows: i32, cols: i32) -> String {
     if rows <= 0 && cols <= 0 {
@@ -407,6 +468,43 @@ pub(crate) fn fix_validations(xml: &str, wb: &Workbook, sheet: u32) -> Result<St
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn view_save_reads_the_last_viewed_place() {
+        use ppew_core::package::{Limits, open_package_bytes};
+        let mut wb = crate::new_workbook().unwrap();
+        wb.model.add_sheet("S2").unwrap();
+        let bytes = crate::save_xlsx_new(&wb).unwrap();
+        let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+        let second = crate::save::sheet_paths(&pkg).unwrap().remove(1);
+        let mut changes = ppew_ooxml::PartChanges::new();
+        let mut edit = |part: &str, from: &str, to: &str| {
+            let xml = String::from_utf8(pkg.read_xml_part(part).unwrap()).unwrap();
+            let at = xml.find(from).unwrap_or_else(|| panic!("{part}: {xml}"));
+            let mut out = xml.clone();
+            out.replace_range(at..at + from.len(), to);
+            changes.insert(part.into(), out.into_bytes());
+        };
+        edit("/xl/workbook.xml", "activeTab=\"0\"", "activeTab=\"1\"");
+        let xml = String::from_utf8(pkg.read_xml_part(&second).unwrap()).unwrap();
+        let from = xml.find("<sheetViews").unwrap();
+        let to = xml.find("</sheetViews>").unwrap() + "</sheetViews>".len();
+        edit(
+            &second,
+            &xml[from..to],
+            r#"<sheetViews><sheetView workbookViewId="0" topLeftCell="A21"><selection activeCell="C30" sqref="C30"/></sheetView></sheetViews>"#,
+        );
+        let bytes = ppew_ooxml::save_with_changes_to_vec(&pkg, &changes).unwrap();
+        let wb = crate::open_xlsx_bytes(&bytes).unwrap();
+        assert_eq!(
+            wb.opening_view(),
+            Some(OpeningView {
+                sheet: 1,
+                cell: (29, 2),
+                top_left: (20, 0),
+            })
+        );
+    }
 
     #[test]
     fn view_save_pane_xml_by_case() {

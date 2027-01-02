@@ -43,6 +43,7 @@ mod rules;
 mod sort_filter;
 mod validation;
 mod wide;
+pub(crate) use autofill::{serial_to_ymd, ymd_to_serial};
 pub use chart::{CHART_EMU_MAX, CHART_MAX_SERIES, CHART_TITLE_MAX_CHARS};
 pub use clipboard::{PASTE_MAX_CELLS, PasteKind, parse_tsv};
 pub(crate) use cond::parse_sqref;
@@ -630,6 +631,8 @@ pub(crate) struct History {
     sheet_changes: usize,
     /// 複製で足したシートの sheetId → 元の sheetId（保存で元のシートの設定を引き継ぐ）。
     dup_from: BTreeMap<u32, u32>,
+    /// 開いた時の最後に見ていた場所。
+    pub(crate) opening: Option<crate::OpeningView>,
     /// 開いた時のシート（sheetId）にある、複製で写さないもの。
     extras: BTreeMap<u32, BTreeSet<&'static str>>,
     /// グラフ・コメントを写せないシート（sheetId。dup_copy.rs）。
@@ -682,6 +685,7 @@ impl History {
             lost_readers,
             sheet_changes,
             dup_from,
+            opening,
             extras,
             no_copy,
             dup_objects,
@@ -712,6 +716,7 @@ impl History {
             lost_readers: lost_readers.clone(),
             sheet_changes: *sheet_changes,
             dup_from: dup_from.clone(),
+            opening: *opening,
             extras: extras.clone(),
             no_copy: no_copy.clone(),
             dup_objects: dup_objects.clone(),

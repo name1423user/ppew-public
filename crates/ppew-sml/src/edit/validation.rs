@@ -145,6 +145,41 @@ impl Validation {
         if v1.is_empty() || (self.uses_op() && self.two() && self.value2.trim().is_empty()) {
             return Err("値を入れてください".to_string());
         }
+        self.check_constants()
+    }
+
+    /// 値の欄の定数（`=` で始まらない）が種類に合い、最小 ≦ 最大か。合わない値はファイルに書くと
+    /// 成り立たない規則になる。
+    fn check_constants(&self) -> Result<(), String> {
+        let (what, kind) = match self.kind {
+            ValidationKind::Whole | ValidationKind::Decimal | ValidationKind::TextLength => {
+                ("数値", self.kind)
+            }
+            ValidationKind::Date => ("日付（2026/1/31 の形）", self.kind),
+            ValidationKind::Time => ("時刻（9:30 の形）", self.kind),
+            _ => return Ok(()),
+        };
+        let two = self.uses_op() && self.two();
+        let mut got = Vec::new();
+        for v in [&self.value1, &self.value2]
+            .into_iter()
+            .take(1 + usize::from(two))
+        {
+            if v.trim().starts_with('=') {
+                continue;
+            }
+            match constant(v, kind) {
+                Some(n) => got.push(n),
+                None => return Err(format!("値には{what}か、= で始まる数式を入れてください")),
+            }
+        }
+        // 日付・時刻の数値（シリアル値）と「y/m/d」の形は比べない。
+        if let [(a_form, a), (b_form, b)] = got[..]
+            && a_form == b_form
+            && a > b
+        {
+            return Err("最大値は最小値以上にしてください".to_string());
+        }
         Ok(())
     }
 
@@ -194,6 +229,33 @@ pub(crate) fn formula_of(v: &str, kind: ValidationKind) -> String {
         return format!("TIME({},{},{})", h[0], h[1], h.get(2).unwrap_or(&0));
     }
     format!("\"{}\"", t.replace('"', "\"\""))
+}
+
+/// 値の欄の定数 → (形, 大小を比べる値)。形は数値か、日付・時刻の区切りの形。読めなければ `None`。
+fn constant(v: &str, kind: ValidationKind) -> Option<(bool, f64)> {
+    let t = v.trim();
+    if let Ok(n) = t.parse::<f64>() {
+        return n.is_finite().then_some((false, n));
+    }
+    let parts =
+        |sep: char| -> Option<Vec<u32>> { t.split(sep).map(|p| p.trim().parse().ok()).collect() };
+    let n = match kind {
+        ValidationKind::Date => match parts('/').or_else(|| parts('-'))?[..] {
+            [y, m @ 1..=12, d @ 1..=31] => {
+                f64::from(y) * 10_000.0 + f64::from(m) * 100.0 + f64::from(d)
+            }
+            _ => return None,
+        },
+        ValidationKind::Time => match parts(':')?[..] {
+            [h, m @ 0..=59] => f64::from(h) * 3600.0 + f64::from(m) * 60.0,
+            [h, m @ 0..=59, s @ 0..=59] => {
+                f64::from(h) * 3600.0 + f64::from(m) * 60.0 + f64::from(s)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((true, n))
 }
 
 /// ファイルの formula（`=` なし）を値の欄の形にする。
@@ -510,6 +572,22 @@ impl Workbook {
         match (index, new) {
             (_, Some(rule)) => {
                 rule.check()?;
+                // 打ち間違えた式はそのままファイルに書かない。変えていない値は見ない
+                // （もらったファイルの、読めない式の規則の範囲や文は直せるように）。
+                let old = index.and_then(|i| list.get(i));
+                let at = rule.ranges.first().map_or((1, 1), |r| (r.0, r.1));
+                for (new, old) in [
+                    (&rule.value1, old.map(|o| &o.value1)),
+                    (&rule.value2, old.map(|o| &o.value2)),
+                ] {
+                    if rule.kind != ValidationKind::Any
+                        && Some(new) != old
+                        && let Some(body) = new.trim().strip_prefix('=')
+                        && !self.formula_parses(sheet, at.0, at.1, body)
+                    {
+                        return Err(format!("数式が正しくありません: {}", new.trim()));
+                    }
+                }
                 let overlap = list.iter().enumerate().any(|(i, o)| {
                     Some(i) != index
                         && o.ranges.iter().any(|a| {
@@ -964,6 +1042,35 @@ mod tests {
         let (ok, bad) = parse_max(format!("<w>{empty}</w>").as_bytes(), 2);
         assert_eq!(ok.len() + bad, 4);
         assert!(ok.len() <= 2);
+    }
+
+    #[test]
+    fn validation_refuses_impossible_values() {
+        let mut wb = crate::new_workbook().unwrap();
+        use ValidationKind::*;
+        let mut add = |kind, v1: &str, v2: &str| {
+            let mut rule = Validation::new(vec![(1, 1, 1, 1)], kind);
+            (rule.value1, rule.value2) = (v1.into(), v2.into());
+            let ok = wb
+                .apply(crate::Edit::AddValidation { sheet: 0, rule })
+                .is_ok();
+            if ok {
+                wb.apply(crate::Edit::DeleteValidation { sheet: 0, index: 0 })
+                    .unwrap();
+            }
+            ok
+        };
+        assert!(!add(Whole, "10", "1"));
+        assert!(!add(Decimal, "abc", "1"));
+        assert!(!add(Whole, "=((", "5"));
+        assert!(!add(Custom, "=SUM(", ""));
+        assert!(!add(Date, "2026/2/1", "2026/1/31"));
+        assert!(!add(Time, "9時", "18:00"));
+        assert!(add(Whole, "1", "1"));
+        assert!(add(Decimal, "=A2", "-3"));
+        assert!(add(Date, "2026/1/1", "=TODAY()"));
+        assert!(add(Time, "9:00", "18:00"));
+        assert!(add(List, "abc", ""));
     }
 
     #[test]

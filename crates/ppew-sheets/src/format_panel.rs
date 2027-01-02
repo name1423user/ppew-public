@@ -940,6 +940,15 @@ impl Book {
             return false;
         }
         match key {
+            // フィルターの条件の欄の Enter は「適用」と同じ（Excel の OK）。
+            "enter"
+                if matches!(
+                    f.field,
+                    Field::FilterNum1 | Field::FilterNum2 | Field::FilterText
+                ) =>
+            {
+                self.apply_filter(false);
+            }
             "enter" => self.commit_field(),
             "escape" => self.field = None,
             "backspace" => f.input.backspace(),

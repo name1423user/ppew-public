@@ -196,6 +196,27 @@ fn children(node: &Node) -> Vec<&Node> {
 impl Workbook {
     /// 打った式（`=` で始まる）が式として読めないときの説明。読める・式でない・「文字列」の書式のセルは None。
     /// 行・列は 1 始まり。閉じかっこ1つの抜けは IronCalc が補うので誤りにしない。
+    /// `body`（`=` なし）が式として読めるか（読む準備ができなければ読めるとする）。
+    pub(crate) fn formula_parses(&self, sheet: u32, row: i32, col: i32, body: &str) -> bool {
+        if crate::check_formula(&format!("={body}"), &Default::default()).is_err() {
+            return false;
+        }
+        let Ok(ws) = self.model.workbook.worksheet(sheet) else {
+            return true;
+        };
+        let ctx = CellReferenceRC {
+            sheet: ws.get_name(),
+            row,
+            column: col,
+        };
+        crate::on_calc_stack(|| {
+            Names::new(&self.model)
+                .parser
+                .is_none_or(|mut p| !matches!(p.parse(body, &ctx), Node::ParseErrorKind { .. }))
+        })
+        .unwrap_or(false)
+    }
+
     pub fn formula_error(&self, sheet: u32, row: i32, col: i32, text: &str) -> Option<String> {
         let body = text.strip_prefix('=').filter(|b| !b.is_empty())?;
         // 長すぎる・深すぎる式の断りは、入れる側（apply）がする。

@@ -205,6 +205,7 @@ impl SheetsApp {
             .gap_1()
             .p_3()
             .overflow_y_scroll()
+            .track_scroll(&self.panel_scroll)
             .bg(theme::PANEL)
             .border_l_1()
             .border_color(theme::BORDER)
@@ -557,7 +558,7 @@ impl SheetsApp {
     /// 右パネルの条件付き書式の欄（優先順位の順の一覧・追加・変更・削除・上へ/下へ）。
     // mutants: untested — GPUI の要素の組み立てとクリックの配線（規則の作り方・押せるか・当て方は conditional_format でテスト済み）
     fn cond_section(&self, b: &Book, ins: Option<&Inspect>, cx: &mut Context<Self>) -> gpui::Div {
-        use conditional_format::{can_move, rule_label};
+        use conditional_format::{can_move, rule_colors, rule_label};
         let editable = ins.is_some();
         let rules = b.cond_rules();
         let mut sec = div()
@@ -572,47 +573,60 @@ impl SheetsApp {
         let len = rules.len();
         for (pos, info) in rules.iter().enumerate() {
             let i = info.index;
-            sec = sec.child(div().text_xs().child(rule_label(info))).child(
-                panel::row()
-                    .child(op_button(
-                        ("cf-edit", pos),
-                        "変更",
-                        editable && info.rule.is_some(),
-                        false,
-                        move |b| b.cf_edit(i),
-                        cx,
-                    ))
-                    .child(op_button(
-                        ("cf-up", pos),
-                        "上へ",
-                        editable && can_move(len, pos, true),
-                        false,
-                        move |b| {
-                            b.cf_move(i, true);
-                        },
-                        cx,
-                    ))
-                    .child(op_button(
-                        ("cf-down", pos),
-                        "下へ",
-                        editable && can_move(len, pos, false),
-                        false,
-                        move |b| {
-                            b.cf_move(i, false);
-                        },
-                        cx,
-                    ))
-                    .child(op_button(
-                        ("cf-del", pos),
-                        "削除",
-                        editable,
-                        false,
-                        move |b| {
-                            b.cf_delete(i);
-                        },
-                        cx,
-                    )),
-            );
+            let swatches = rule_colors(info).into_iter().map(|(fill, text)| {
+                div()
+                    .px_1()
+                    .border_1()
+                    .border_color(theme::BORDER)
+                    .when_some(fill, |d, c| d.bg(theme::rgb(c)))
+                    .text_color(text.map_or(theme::TEXT, theme::rgb))
+                    // 塗りだけの見本は空白（字の色があるときだけ字を出す）。
+                    .child(if text.is_some() { "字" } else { "　" })
+            });
+            sec = sec.child(div().text_xs().child(rule_label(info)));
+            sec = sec
+                .child(div().flex().gap_1().text_xs().children(swatches))
+                .child(
+                    panel::row()
+                        .child(op_button(
+                            ("cf-edit", pos),
+                            "変更",
+                            editable && info.rule.is_some(),
+                            false,
+                            move |b| b.cf_edit(i),
+                            cx,
+                        ))
+                        .child(op_button(
+                            ("cf-up", pos),
+                            "上へ",
+                            editable && can_move(len, pos, true),
+                            false,
+                            move |b| {
+                                b.cf_move(i, true);
+                            },
+                            cx,
+                        ))
+                        .child(op_button(
+                            ("cf-down", pos),
+                            "下へ",
+                            editable && can_move(len, pos, false),
+                            false,
+                            move |b| {
+                                b.cf_move(i, false);
+                            },
+                            cx,
+                        ))
+                        .child(op_button(
+                            ("cf-del", pos),
+                            "削除",
+                            editable,
+                            false,
+                            move |b| {
+                                b.cf_delete(i);
+                            },
+                            cx,
+                        )),
+                );
         }
         if rules.iter().any(|r| r.rule.is_none()) {
             sec = sec.child(panel::hint(
