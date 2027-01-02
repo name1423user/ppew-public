@@ -1407,37 +1407,37 @@ fn appear(
     missing: &[(lopdf::ObjectId, &Dictionary, &Annotation)],
 ) -> Result<(), SaveError> {
     guard(|| {
-            let pages: Vec<_> = inc.get_prev_documents().page_iter().collect();
-            for &(id, dict, a) in missing {
-                let Some(&page) = pages.get(a.page) else {
+        let pages: Vec<_> = inc.get_prev_documents().page_iter().collect();
+        for &(id, dict, a) in missing {
+            let Some(&page) = pages.get(a.page) else {
+                continue;
+            };
+            let rect = [a.rect];
+            let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
+            let rotate = page_rotation(inc.get_prev_documents(), page);
+            let mut d = dict.clone();
+            let ap = if a.kind == AnnotationKind::FreeText {
+                let Ok(Some(ap)) = bare_freetext(inc, dict, a, rotate) else {
                     continue;
                 };
-                let rect = [a.rect];
-                let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
-                let rotate = page_rotation(inc.get_prev_documents(), page);
-                let mut d = dict.clone();
-                let ap = if a.kind == AnnotationKind::FreeText {
-                    let Ok(Some(ap)) = bare_freetext(inc, dict, a, rotate) else {
-                        continue;
-                    };
-                    ap
-                } else {
-                    let Some(spec) = spec_for(a, style, &rect) else {
-                        continue;
-                    };
-                    let Ok((_, Some(mut ap))) = annot_dict(a, &spec, page, rotate, None) else {
-                        continue;
-                    };
-                    // 閲覧側は BBox を /Rect に引き伸ばすので、両方を同じ枠にする（手書き・線の形が動かない）。
-                    let both = cover(&ap, norm(a.rect));
-                    ap.dict.set("BBox", reals(&both));
-                    d.set("Rect", reals(&both));
-                    ap
+                ap
+            } else {
+                let Some(spec) = spec_for(a, style, &rect) else {
+                    continue;
                 };
-                let ap = inc.new_document.add_object(ap);
-                d.set("AP", dictionary! { "N" => ap });
-                inc.new_document.objects.insert(id, d.into());
-            }
+                let Ok((_, Some(mut ap))) = annot_dict(a, &spec, page, rotate, None) else {
+                    continue;
+                };
+                // 閲覧側は BBox を /Rect に引き伸ばすので、両方を同じ枠にする（手書き・線の形が動かない）。
+                let both = cover(&ap, norm(a.rect));
+                ap.dict.set("BBox", reals(&both));
+                d.set("Rect", reals(&both));
+                ap
+            };
+            let ap = inc.new_document.add_object(ap);
+            d.set("AP", dictionary! { "N" => ap });
+            inc.new_document.objects.insert(id, d.into());
+        }
         Ok(())
     })
     .map_err(SaveError::from)

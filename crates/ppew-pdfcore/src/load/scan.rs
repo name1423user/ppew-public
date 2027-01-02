@@ -450,7 +450,8 @@ fn name_is(doc: &Document, dict: &Dictionary, key: &[u8], name: &[u8]) -> bool {
 /// lopdf の辞書のフィルタの並び。鍵の選び方は hayro-syntax の `filters_and_params` と同じ
 /// （`/F`・`/DP` は型が合うときだけで、合わなければ `/Filter`・`/DecodeParms`）。
 fn hayro_attachment(dict: &HDict<'_>) -> bool {
-    dict.get::<HName<'_>>(b"Type").as_deref() == Some(b"EmbeddedFile") && !dict.contains_key(b"First")
+    dict.get::<HName<'_>>(b"Type").as_deref() == Some(b"EmbeddedFile")
+        && !dict.contains_key(b"First")
 }
 
 fn lopdf_chain(doc: &Document, dict: &Dictionary) -> Result<Chain, OpenError> {

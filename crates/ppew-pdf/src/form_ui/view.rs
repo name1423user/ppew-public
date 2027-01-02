@@ -342,9 +342,8 @@ impl PdfApp {
                 let value = self.form.value(i);
                 // 記入した欄・変えた欄は下の見た目を隠す（保存前の古い見た目が重ならないように）。
                 let editing = active && self.field == Field::Form && f.kind == FieldKind::Text;
-                let original = !editing && self
-                        .form
-                        .keeps_appearance(i, wi, geom.rotation, editable);
+                let original =
+                    !editing && self.form.keeps_appearance(i, wi, geom.rotation, editable);
                 let solid = !original
                     && (super::is_filled(value) || self.form.values.contains_key(&f.name));
                 let tint = !self.form.plain;

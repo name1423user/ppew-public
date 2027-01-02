@@ -1879,10 +1879,7 @@ fn window_search_list_follows_the_current_hit() {
     });
     win.settle();
     let row = win.find("hit-row-40").unwrap().origin.y;
-    assert!(
-        row >= top && row < top + gpui::px(240.),
-        "{row:?} {top:?}"
-    );
+    assert!(row >= top && row < top + gpui::px(240.), "{row:?} {top:?}");
 }
 
 #[test]

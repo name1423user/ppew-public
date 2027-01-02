@@ -15,8 +15,7 @@ use crate::reader_mode::Mode;
 pub const NOTE_SUBSTITUTED: &str = "値は保存します。同梱のフォントに無い字は、異体字はもとの字形、絵文字などは「〓」の見た目になります";
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
 pub const BANNER_TOO_LARGE: &str = "この PDF は大きすぎるため、欄と注釈を読めません";
-pub const BANNER_BIG_FIELD: &str =
-    "名前か中身が大きすぎる欄があり、その欄は記入できません";
+pub const BANNER_BIG_FIELD: &str = "名前か中身が大きすぎる欄があり、その欄は記入できません";
 pub const BANNER_CUT: &str =
     "注釈が多すぎるか大きすぎるため、一部は選んだり直したりできません。ファイルには残ります";
 pub const BANNER_XFA: &str = "この形式のフォームにはまだ記入できません";
