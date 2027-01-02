@@ -27,16 +27,57 @@ fn built(data: &[u8], op: Op) -> Vec<u8> {
 #[test]
 fn page_list_confirms_only_delete() {
     assert!(confirm_text(&Op::Delete(vec![0])).is_some());
-    assert!(confirm_text(&Op::Move { from: 0, to: 1 }).is_none());
+    assert!(
+        confirm_text(&Op::Move {
+            from: vec![0],
+            to: 1
+        })
+        .is_none()
+    );
     assert!(confirm_text(&Op::Extract(vec![0])).is_none());
 }
 
 #[test]
 fn page_list_order_moves_one_page() {
-    assert_eq!(order(4, 0, 2), [1, 2, 0, 3]);
-    assert_eq!(order(4, 3, 0), [3, 0, 1, 2]);
-    assert_eq!(order(4, 1, 1), [0, 1, 2, 3]);
-    assert_eq!(order(2, 5, 0), [0, 1]);
+    assert_eq!(order(4, &[0], 2), [1, 2, 0, 3]);
+    assert_eq!(order(4, &[3], 0), [3, 0, 1, 2]);
+    assert_eq!(order(4, &[1], 1), [0, 1, 2, 3]);
+    assert_eq!(order(2, &[5], 0), [0, 1]);
+}
+
+#[test]
+fn page_list_moves_every_selected_page() {
+    let moved = |op: Option<Op>| match op {
+        Some(Op::Move { from, to }) => Some(order(6, &from, to)),
+        _ => None,
+    };
+    assert_eq!(
+        moved(step(6, &[1, 2, 3], false)),
+        Some(vec![1, 2, 3, 0, 4, 5])
+    );
+    assert_eq!(
+        moved(step(6, &[1, 2, 3], true)),
+        Some(vec![0, 4, 1, 2, 3, 5])
+    );
+    assert_eq!(moved(step(6, &[0, 2], true)), Some(vec![1, 3, 0, 2, 4, 5]));
+    assert_eq!(moved(step(6, &[0, 1], false)), None);
+    assert_eq!(moved(step(6, &[4, 5], true)), None);
+    assert_eq!(
+        moved(Some(drop_at(&[0, 1, 2], 4))),
+        Some(vec![3, 4, 0, 1, 2, 5])
+    );
+    assert_eq!(
+        moved(Some(drop_at(&[3, 5], 1))),
+        Some(vec![0, 3, 5, 1, 2, 4])
+    );
+    assert_eq!(
+        Op::Move {
+            from: vec![3, 5],
+            to: 1
+        }
+        .selected_after(),
+        [1, 2]
+    );
 }
 
 #[test]
@@ -92,7 +133,13 @@ fn page_list_ops_change_the_pages() {
     assert_eq!(&w[1..], [101.0, 102.0]);
     let first = w[0];
 
-    let moved = built(&data, Op::Move { from: 0, to: 2 });
+    let moved = built(
+        &data,
+        Op::Move {
+            from: vec![0],
+            to: 2,
+        },
+    );
     assert_eq!(widths(&moved), [101.0, 102.0, first]);
     let turned = built(
         &data,

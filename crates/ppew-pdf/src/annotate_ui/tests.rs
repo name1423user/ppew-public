@@ -535,3 +535,31 @@ fn annotate_ui_preview_draws_the_drawn_shape_not_a_filled_box() {
         [Prim::Stroke(vec![[15.0, 10.0], [55.0, 30.0]])]
     );
 }
+
+#[test]
+fn annotate_ui_thick_line_is_hit_along_the_line_only() {
+    let mut st = state_with_square();
+    let g = geom();
+    let a = &mut st.model.annotations[0].value;
+    a.kind = AnnotationKind::Line;
+    // 太さ 20 の横線。/Rect は矢じりの分だけ上下に大きい。
+    a.rect = [0.0, 0.0, 300.0, 260.0];
+    a.style = Some(ppew_pdfcore::save::ShapeStyle {
+        width: 20.0,
+        opacity: 1.0,
+        dash: None,
+        fill: None,
+    });
+    a.geometry = Geometry::Line {
+        from: [130.0, 130.0],
+        to: [170.0, 130.0],
+        end: LineEnding::None,
+    };
+    let hit = |st: &AnnotState, user: [f32; 2]| {
+        let p = g.rect_to_display([user[0], user[1], user[0], user[1]]);
+        hit_test(&st.model.annotations, &g, 0, [p[0], p[1]])
+    };
+    assert_eq!(hit(&st, [150.0, 142.0]), Some(0));
+    assert_eq!(hit(&st, [150.0, 160.0]), None);
+    assert_eq!(hit(&st, [90.0, 130.0]), None);
+}

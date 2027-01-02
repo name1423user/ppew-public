@@ -89,13 +89,23 @@ fn chain(stages: Vec<(Filter, Parms)>) -> Result<Chain, OpenError> {
 struct Meter<'a> {
     limits: &'a Limits,
     total: usize,
+    /// いま測っているストリーム1つの上限。
+    max: usize,
+}
+
+/// ストリーム1つの上限。添付ファイルは取り出すまで展開しないので、4倍まで本文と一緒に開く。
+/// 展開の累計の上限は同じ。`/First` のある物はオブジェクトストリームとして読まれるので広げない。
+fn stream_max(limits: &Limits, attachment: bool) -> usize {
+    limits
+        .max_stream_bytes
+        .saturating_mul(if attachment { 4 } else { 1 })
 }
 
 const WINDOW: usize = 32 * 1024;
 
 impl Meter<'_> {
     fn add(&mut self, len: usize) -> Result<(), OpenError> {
-        if len > self.limits.max_stream_bytes {
+        if len > self.max {
             return Err(OpenError::TooLarge(Limit::Stream));
         }
         self.total = self.total.saturating_add(len);
@@ -126,7 +136,7 @@ impl Meter<'_> {
                 }
                 return Ok(data);
             }
-            data = match decode(*filter, data, self.limits.max_stream_bytes) {
+            data = match decode(*filter, data, self.max) {
                 Ok(out) => out,
                 Err(lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
                     return Err(OpenError::TooLarge(Limit::Stream));
@@ -439,6 +449,11 @@ fn name_is(doc: &Document, dict: &Dictionary, key: &[u8], name: &[u8]) -> bool {
 
 /// lopdf の辞書のフィルタの並び。鍵の選び方は hayro-syntax の `filters_and_params` と同じ
 /// （`/F`・`/DP` は型が合うときだけで、合わなければ `/Filter`・`/DecodeParms`）。
+fn hayro_attachment(dict: &HDict<'_>) -> bool {
+    dict.get::<HName<'_>>(b"Type").as_deref() == Some(b"EmbeddedFile")
+        && !dict.contains_key(b"First")
+}
+
 fn lopdf_chain(doc: &Document, dict: &Dictionary) -> Result<Chain, OpenError> {
     let name = |key: &[u8]| value(doc, dict, key).and_then(|o| o.as_name().ok());
     let array = |key: &[u8]| value(doc, dict, key).and_then(|o| o.as_array().ok());
@@ -508,7 +523,11 @@ pub(super) fn document(doc: &Document, limits: &Limits) -> Result<(), OpenError>
         reference_chain(doc, object, limits)?;
     }
 
-    let mut meter = Meter { limits, total: 0 };
+    let mut meter = Meter {
+        limits,
+        total: 0,
+        max: limits.max_stream_bytes,
+    };
     let mut sizes = HashMap::new();
     let mut forms = HashMap::new();
     for (&id, object) in &doc.objects {
@@ -524,6 +543,8 @@ pub(super) fn document(doc: &Document, limits: &Limits) -> Result<(), OpenError>
             let height = size(b"H", b"Height").unwrap_or(0);
             meter.image(width, height, chain.ccitt)?;
         }
+        let attachment = name_is(doc, dict, b"Type", b"EmbeddedFile") && !dict.has(b"First");
+        meter.max = stream_max(limits, attachment);
         let data = meter.expand(&chain.filters, &stream.content)?;
         sizes.insert(id, data.len());
         if name_is(doc, dict, b"Subtype", b"Form") {
@@ -796,7 +817,11 @@ pub(super) fn hayro(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), Open
     if pdf.pages().len() > limits.max_pages {
         return Err(OpenError::TooLarge(Limit::Pages));
     }
-    let mut meter = Meter { limits, total: 0 };
+    let mut meter = Meter {
+        limits,
+        total: 0,
+        max: limits.max_stream_bytes,
+    };
     let mut sizes = HashMap::new();
     let mut forms = HashMap::new();
     for object in pdf.objects() {
@@ -810,6 +835,7 @@ pub(super) fn hayro(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), Open
         let width = size(b"W", b"Width").unwrap_or(0);
         let height = size(b"H", b"Height").unwrap_or(0);
         meter.image(width.into(), height.into(), chain.ccitt)?;
+        meter.max = stream_max(limits, hayro_attachment(dict));
         let data = meter.expand(&chain.filters, &stream.raw_data())?;
         sizes.insert(stream.obj_id(), data.len());
         if dict.get::<HName<'_>>(b"Subtype").as_deref() == Some(b"Form") {
@@ -1065,7 +1091,11 @@ pub(super) fn raw(
     limits: &Limits,
     mut each: impl FnMut(&HDict<'_>, &[u8]) -> Result<(), OpenError>,
 ) -> Result<(), OpenError> {
-    let mut meter = Meter { limits, total: 0 };
+    let mut meter = Meter {
+        limits,
+        total: 0,
+        max: limits.max_stream_bytes,
+    };
     let mut read = 0usize;
     let ctx = ReaderContext::dummy();
     // ストリームは後ろに endstream が要る。最後のものより先は読ませない（探し直しが二乗になる）。
@@ -1089,6 +1119,7 @@ pub(super) fn raw(
             return Err(OpenError::TooLarge(Limit::Total));
         }
         let chain = hayro_chain(stream.dict())?;
+        meter.max = stream_max(limits, hayro_attachment(stream.dict()));
         // 展開の失敗は、使われていない古い定義や壊れた切れ端でも起きるので見逃す。
         match meter.expand(&chain.filters, &stream.raw_data()) {
             Ok(plain) => each(stream.dict(), &plain)?,
@@ -1453,7 +1484,11 @@ mod load_security {
     }
 
     fn meter(limits: &Limits) -> Meter<'_> {
-        Meter { limits, total: 0 }
+        Meter {
+            limits,
+            total: 0,
+            max: limits.max_stream_bytes,
+        }
     }
 
     #[test]

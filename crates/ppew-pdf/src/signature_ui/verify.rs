@@ -1,9 +1,9 @@
 //! 既存の電子署名の検証結果と署名欄の状態の表示（PD-M4-2c、AC-011、SPEC:123, 222）。ウィンドウに依存しない。
 //! 署名者の名前・欄の名前は外部入力なので、改行・向きの制御文字を除いて短くする。ログには出さない。
 
-use ppew_pdfcore::load::Limits;
+use ppew_pdfcore::load::{Limit, Limits, OpenError};
 use ppew_pdfcore::sign::{
-    CertDay, SignTime, SignatureFieldInfo, SignatureInfo, SignatureStatus, SignerCert,
+    CertDay, SignError, SignTime, SignatureFieldInfo, SignatureInfo, SignatureStatus, SignerCert,
     appended_after_signatures, appended_after_signatures_with_password, list_signature_fields,
     list_signature_fields_with_password, verify_signatures, verify_signatures_with_password,
 };
@@ -12,7 +12,9 @@ use zeroize::Zeroizing;
 use crate::inspector::Row;
 
 pub const CHECKING: &str = "署名を確認しています…";
-pub const FAILED: &str = "署名を確認できませんでした（パスワード付きの PDF などは未対応です）";
+pub const FAILED: &str = "署名を確認できませんでした";
+pub const TOO_MANY: &str = "この PDF には署名がありますが、65個以上あるため確認できません";
+pub const TOO_BIG: &str = "この PDF は大きすぎるため、署名を確認できません";
 pub const FIELDS_FAILED: &str = "署名欄の一覧を読めませんでした";
 pub const MISSING: &str = "確認できない署名欄があります";
 pub const NOT_GUARANTEED: &str =
@@ -238,7 +240,16 @@ pub fn report(
 
 /// 検証できた署名が1つ以上あるか（状態の帯の「署名あり」）。
 pub fn is_signed(report: &Report) -> bool {
-    !report.signed.is_empty()
+    !report.signed.is_empty() || report.notes.contains(&Row::Note(TOO_MANY.into()))
+}
+
+/// 検証が失敗した理由の文。
+fn why(e: &SignError) -> &'static str {
+    match e {
+        SignError::TooLarge(Limit::Objects) => TOO_MANY,
+        SignError::TooLarge(_) | SignError::Open(OpenError::TooLarge(_)) => TOO_BIG,
+        _ => FAILED,
+    }
 }
 
 /// 「署名後に変更あり」「追記あり」「確認できない」の署名があるか（印の色を変える）。
@@ -274,21 +285,21 @@ pub fn check_and_fields(
     let limits = Limits::default();
     let (signatures, fields, appended) = match password {
         Some(p) => (
-            verify_signatures_with_password(data, p, &limits).ok(),
+            verify_signatures_with_password(data, p, &limits),
             list_signature_fields_with_password(data, Zeroizing::new(p.to_owned()), &limits).ok(),
             appended_after_signatures_with_password(data, p, &limits).ok(),
         ),
         None => (
-            verify_signatures(data, &limits).ok(),
+            verify_signatures(data, &limits),
             list_signature_fields(data, &limits).ok(),
             appended_after_signatures(data, &limits).ok(),
         ),
     };
-    let report = report(
-        signatures.as_deref(),
-        appended.as_deref(),
-        fields.as_deref(),
-    );
+    let signatures = match signatures {
+        Ok(s) => s,
+        Err(e) => return (Report::note(why(&e)), fields),
+    };
+    let report = report(Some(&signatures), appended.as_deref(), fields.as_deref());
     (report, fields)
 }
 
@@ -431,6 +442,17 @@ mod tests {
             Report::note(FIELDS_FAILED)
         );
         assert_eq!(check(b"not a pdf"), Report::note(FAILED));
+    }
+
+    #[test]
+    fn too_many_signatures_says_there_are_signatures() {
+        assert_eq!(why(&SignError::TooLarge(Limit::Objects)), TOO_MANY);
+        assert_eq!(
+            why(&SignError::Open(OpenError::TooLarge(Limit::Values))),
+            TOO_BIG
+        );
+        assert!(is_signed(&Report::note(TOO_MANY)));
+        assert!(!is_signed(&Report::note(TOO_BIG)));
     }
 
     #[test]

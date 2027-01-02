@@ -27,7 +27,7 @@ pub fn done_text(font: &str) -> String {
     )
 }
 pub const PICK_HINT: &str = "文字の編集: 直したい段落を押してください";
-pub const NO_TEXT_HINT: &str = "そこには編集できる文字がありません";
+pub const NO_TEXT_HINT: &str = "そこには直せる文字がありません。書き足すときは「文字を直す」をもう一度押して終え、右クリックの「ここに文字を追加」を使います";
 pub const UNAPPLIED_HINT: &str = "先に「適用」か「やめる」を押してください";
 pub const UNSUPPORTED_TEXT: &str = "この部分の文字は編集できません。元のファイルは変えていません";
 /// 斜め・縦書きの文字（`cells` が空の行）。横倒し・逆さの行は直せる。

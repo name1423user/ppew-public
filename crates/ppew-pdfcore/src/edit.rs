@@ -621,11 +621,11 @@ mod edit_undo {
             },
             Op::SetAnnotationContents {
                 index: 0,
-                contents: "a".repeat(64 * 1024 + 1),
+                contents: "a".repeat(crate::model::MAX_VALUE_LEN + 1),
             },
             Op::SetFieldValue {
                 index: 0,
-                value: "a".repeat(64 * 1024 + 1),
+                value: "a".repeat(crate::model::MAX_VALUE_LEN + 1),
             },
             Op::SetFieldValue {
                 index: 3,

@@ -624,10 +624,17 @@ fn name_length_limit_is_exact() {
         save_form_values(&src, &[(&nm, "A")], FONT, &Limits::default()).map(drop)
     };
     assert!(go(1024).is_ok());
-    assert!(matches!(
-        go(1025),
-        Err(SaveError::Open(OpenError::TooLarge(Limit::NameLength)))
-    ));
+    // 超える欄は読み飛ばすので、その欄へは書けない。
+    assert!(go(1025).is_err());
+    // ほかの普通の欄は書ける。
+    let long = name(1025);
+    let widget = |nm: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({nm}) /Rect [0 0 50 20] >>")
+    };
+    let src = pdf("", "4 0 R 5 0 R", &[widget(&long), widget("ok")]);
+    save_form_values(&src, &[("ok", "A")], FONT, &Limits::default()).unwrap();
+    let info = ppew_pdfcore::form::read_form(&src, &Limits::default()).unwrap();
+    assert_eq!((info.fields.len(), info.too_big), (1, 1));
 }
 
 #[test]
@@ -858,4 +865,18 @@ fn same_named_field_of_another_kind_is_read_only() {
     let out = save_form_values(&src, &[("f", "typed")], FONT, &Limits::default()).unwrap();
     let d = open_lopdf(&out, "", &Limits::default()).unwrap();
     assert!(!d.get_dictionary((5, 0)).unwrap().has(b"V"));
+}
+
+#[test]
+fn fill_text_with_a_variation_selector_saves_the_value() {
+    let v = "\u{845B}\u{E0100}";
+    let d = fill("/FT /Tx /Rect [0 0 100 20]", v);
+    let raw = d
+        .get_dictionary((4, 0))
+        .unwrap()
+        .get(b"V")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(raw, [0xFE, 0xFF, 0x84, 0x5B, 0xDB, 0x40, 0xDD, 0x00]);
 }

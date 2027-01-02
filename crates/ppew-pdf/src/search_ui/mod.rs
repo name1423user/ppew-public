@@ -44,6 +44,9 @@ pub struct SearchState {
     generation: u64,
     /// 最後に検索した語と区別の設定。
     searched: Option<(String, bool)>,
+    /// 当たりの一覧の送り位置と、最後に見せた当たり。
+    pub list: gpui::ScrollHandle,
+    pub listed: std::cell::Cell<Option<usize>>,
 }
 
 impl SearchState {
@@ -52,6 +55,7 @@ impl SearchState {
         self.generation += 1;
         self.hits.clear();
         self.current = None;
+        self.listed.set(None);
         self.searched = None;
         self.status = Status::Idle;
     }

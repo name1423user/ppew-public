@@ -567,13 +567,41 @@ pub fn hit_test(
     anns.iter().rposition(|e| {
         let a = &e.value;
         let r = a.rect;
-        e.change != Change::Deleted
-            && a.page == page
-            && ux >= r[0].min(r[2]) - HIT_SLOP
+        if e.change == Change::Deleted || a.page != page {
+            return false;
+        }
+        // 線の /Rect は矢じりの分だけ大きいので、線そのものからの距離で当てる。
+        if a.kind == AnnotationKind::Line
+            && let Geometry::Line { from, to, end } = a.geometry
+        {
+            let width = a.style.map_or(1.0, |s| s.width);
+            let near = |from, reach: f32| segment_distance([ux, uy], from, to) <= reach + HIT_SLOP;
+            // 矢じりは先端から長さ `al`、太さはその半分まで。
+            let al = (width * 6.0).max(8.0);
+            let len = (to[0] - from[0]).hypot(to[1] - from[1]).max(al);
+            let back = [
+                to[0] - (to[0] - from[0]) * al / len,
+                to[1] - (to[1] - from[1]) * al / len,
+            ];
+            return near(from, width / 2.0) || (end != LineEnding::None && near(back, al / 2.0));
+        }
+        ux >= r[0].min(r[2]) - HIT_SLOP
             && ux <= r[0].max(r[2]) + HIT_SLOP
             && uy >= r[1].min(r[3]) - HIT_SLOP
             && uy <= r[1].max(r[3]) + HIT_SLOP
     })
+}
+
+/// 点 `p` と線分 `a`-`b` の距離。
+fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
 }
 
 /// ドラッグ `from`→`to`（表示の pt）で動かした後の矩形（用紙の座標）。ページの外へは出さない

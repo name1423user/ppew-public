@@ -129,3 +129,21 @@ fn merge_dialog_counts_pages_and_checks_the_destination() {
     assert_eq!(d.destination(), Ok(dir.join("a.v2.pdf")));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn pressing_the_same_arrow_twice_moves_the_same_file_twice() {
+    let names = |f: &[PathBuf]| {
+        f.iter()
+            .map(|p| p.display().to_string())
+            .collect::<String>()
+    };
+    let mut files: Vec<PathBuf> = ["a", "b", "c"].into_iter().map(PathBuf::from).collect();
+    let r = move_again(&mut files, None, 0, true);
+    let r = move_again(&mut files, Some(r), 0, true);
+    assert_eq!(names(&files), "bca");
+    // 端まで来たら何もしない。別のボタンはその行のファイルを動かす。
+    let r = move_again(&mut files, Some(r), 0, true);
+    assert_eq!(names(&files), "bca");
+    move_again(&mut files, Some(r), 1, false);
+    assert_eq!(names(&files), "cba");
+}

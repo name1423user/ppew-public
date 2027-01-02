@@ -98,7 +98,7 @@ pub const FREETEXT_SIZE: f32 = 12.0;
 const FONT_NAME: &str = "NotoSansJP-Regular";
 
 /// 手書き1注釈の線数の上限。
-pub const MAX_INK_STROKES: usize = 256;
+pub const MAX_INK_STROKES: usize = 4096;
 /// 手書き1注釈の点数（全部の線の合計）の上限。
 pub const MAX_INK_POINTS: usize = 65536;
 
@@ -258,6 +258,7 @@ fn annot_dict(
     spec: &Spec,
     page: lopdf::ObjectId,
     rotate: i64,
+    sheet: Option<[f32; 4]>,
 ) -> Result<(Dictionary, Option<Stream>), SaveError> {
     let finite = a.rect.iter().chain(&a.color).all(|v| v.is_finite());
     if !finite || a.color.iter().any(|c| !(0.0..=1.0).contains(c)) {
@@ -449,14 +450,25 @@ fn annot_dict(
             // 文字の色は /DA に持たせ、/C（枠・背景の色）は置かない。
             d.remove(b"C");
             // 大きい字・行を足した文字が切れないように、枠を広げる。
+            // 紙の幅より長い行は紙の幅で折り返す（/Contents は打ったまま）。
+            let shown = match (font, sheet) {
+                (Some(f), Some([x0, y0, x1, y1])) => {
+                    let max = match rotate.rem_euclid(360) {
+                        90 | 270 => y1 - y0,
+                        _ => x1 - x0,
+                    };
+                    wrap_lines(&a.contents, f, size, max)
+                }
+                _ => a.contents.clone(),
+            };
             let grown = match font {
-                Some(f) => grow_to_text([l, b, r, t], rotate, &a.contents, f, size),
+                Some(f) => grow_to_text([l, b, r, t], rotate, &shown, f, size),
                 None => [l, b, r, t],
             };
             d.set("Rect", reals(&grown));
             let (rect, matrix) = upright(&grown, rotate);
             let st = match font {
-                Some(f) => freetext_appearance(&a.contents, f, size, &rect, &a.color)?,
+                Some(f) => freetext_appearance(&shown, f, size, &rect, &a.color)?,
                 // shortcut: 中身の無い文字注釈は枠だけ。画面に文字の入力欄が付くまでの形。
                 None => {
                     let [x0, y0, x1, y1] = rect;
@@ -1282,7 +1294,7 @@ fn add(
     let rotate = page_rotation(doc, page_id);
     let (mut annot, ap) = match act {
         Act::Remove(..) => (Dictionary::new(), None),
-        _ => annot_dict(a, spec, page_id, rotate)?,
+        _ => annot_dict(a, spec, page_id, rotate, page_box(doc, page_id))?,
     };
     if matches!(spec, Spec::FreeText { .. }) {
         keep_on_page(&mut annot, a.rect, page_box(doc, page_id));
@@ -1362,31 +1374,124 @@ fn add_appearances(
     limits: &Limits,
     missing: &[(lopdf::ObjectId, &Dictionary, &Annotation)],
 ) -> Result<Vec<u8>, SaveError> {
-    one(data, password, limits, |inc| {
-        guard(|| {
-            let pages: Vec<_> = inc.get_prev_documents().page_iter().collect();
-            for &(id, dict, a) in missing {
-                let Some(&page) = pages.get(a.page) else {
+    // 編集を断る文書（権限の制限・壊れた索引）は追記できないので、丸ごと書いた写しにする。
+    one(data, password, limits, |inc| appear(inc, missing))
+        .or_else(|_| rewritten_copy(data, password, limits, missing))
+}
+
+/// [`add_appearances`] の追記できない文書の版。画面に描くだけで保存しないので、復号して書いてよい。
+fn rewritten_copy(
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+    missing: &[(lopdf::ObjectId, &Dictionary, &Annotation)],
+) -> Result<Vec<u8>, SaveError> {
+    let doc = open_lopdf(data, password.unwrap_or(""), limits)?;
+    let mut inc = IncrementalDocument::create_from(Vec::new(), doc);
+    appear(&mut inc, missing)?;
+    let mut full = inc.get_prev_documents().clone();
+    full.objects
+        .extend(std::mem::take(&mut inc.new_document.objects));
+    full.max_id = inc.new_document.max_id;
+    full.encryption_state = None;
+    for key in [&b"Encrypt"[..], b"Prev", b"XRefStm"] {
+        full.trailer.remove(key);
+    }
+    let mut out = Vec::with_capacity(data.len());
+    guard(|| Ok(full.save_to(&mut out)))?.map_err(|_| SaveError::Unsupported)?;
+    Ok(out)
+}
+
+fn appear(
+    inc: &mut IncrementalDocument,
+    missing: &[(lopdf::ObjectId, &Dictionary, &Annotation)],
+) -> Result<(), SaveError> {
+    guard(|| {
+        let pages: Vec<_> = inc.get_prev_documents().page_iter().collect();
+        for &(id, dict, a) in missing {
+            let Some(&page) = pages.get(a.page) else {
+                continue;
+            };
+            let rect = [a.rect];
+            let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
+            let rotate = page_rotation(inc.get_prev_documents(), page);
+            let mut d = dict.clone();
+            let ap = if a.kind == AnnotationKind::FreeText {
+                let Ok(Some(ap)) = bare_freetext(inc, dict, a, rotate) else {
                     continue;
                 };
-                let rect = [a.rect];
-                let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
+                ap
+            } else {
                 let Some(spec) = spec_for(a, style, &rect) else {
                     continue;
                 };
-                let rotate = page_rotation(inc.get_prev_documents(), page);
-                let Ok((_, Some(ap))) = annot_dict(a, &spec, page, rotate) else {
+                let Ok((_, Some(mut ap))) = annot_dict(a, &spec, page, rotate, None) else {
                     continue;
                 };
-                let ap = inc.new_document.add_object(ap);
-                let mut d = dict.clone();
-                d.set("AP", dictionary! { "N" => ap });
-                inc.new_document.objects.insert(id, d.into());
-            }
-            Ok(())
-        })
-        .map_err(SaveError::from)
+                // 閲覧側は BBox を /Rect に引き伸ばすので、両方を同じ枠にする（手書き・線の形が動かない）。
+                let both = cover(&ap, norm(a.rect));
+                ap.dict.set("BBox", reals(&both));
+                d.set("Rect", reals(&both));
+                ap
+            };
+            let ap = inc.new_document.add_object(ap);
+            d.set("AP", dictionary! { "N" => ap });
+            inc.new_document.objects.insert(id, d.into());
+        }
+        Ok(())
     })
+    .map_err(SaveError::from)
+}
+
+/// `st` の BBox と `rect` の両方を含む枠。
+fn cover(st: &Stream, rect: [f32; 4]) -> [f32; 4] {
+    let mut out = rect;
+    let Ok(b) = st.dict.get(b"BBox").and_then(Object::as_array) else {
+        return out;
+    };
+    for (i, v) in b.iter().take(4).enumerate() {
+        let v = v.as_float().unwrap_or(out[i]);
+        out[i] = if i < 2 { out[i].min(v) } else { out[i].max(v) };
+    }
+    out
+}
+
+/// 見た目の無い文字の注釈の、表示用の見た目。枠は変えず、枠の幅で折り返す。中身が空なら `None`。
+fn bare_freetext(
+    inc: &mut IncrementalDocument,
+    dict: &Dictionary,
+    a: &Annotation,
+    rotate: i64,
+) -> Result<Option<Stream>, SaveError> {
+    if a.contents.trim().is_empty() {
+        return Ok(None);
+    }
+    let size = existing::da_of(inc.get_prev_documents(), dict)
+        .1
+        .unwrap_or(FREETEXT_SIZE);
+    // `drawable` は改行も置き換えるので、行ごとに渡す。
+    let lines: Vec<String> = text_lines(&a.contents)
+        .split('\n')
+        .map(|l| font_embed::drawable(FONT, l))
+        .collect();
+    let font = font_embed::embed_subset(FONT, FONT_NAME, &lines.concat())?;
+    let (rect, matrix) = upright(&norm(a.rect), rotate);
+    let text = wrap_lines(&lines.join("\n"), &font, size, rect[2] - rect[0]);
+    let mut st = freetext_appearance(&text, &font, size, &rect, &a.color)?;
+    let type0 = font_embed::add_objects(&mut inc.new_document, &font);
+    if let Ok(Object::Dictionary(res)) = st.dict.get_mut(b"Resources") {
+        res.set("Font", dictionary! { font.resource_name() => type0 });
+    }
+    Ok(Some(with_matrix(st, matrix)))
+}
+
+/// `max`（pt）を超える行を折り返す。
+fn wrap_lines(text: &str, font: &EmbeddedFont, size: f32, max: f32) -> String {
+    text_lines(text)
+        .split('\n')
+        .flat_map(|l| fill::wrap(font, l, size, max))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// モデルの変更（`Model::changes()`）を追記保存で書き出す。変更が無ければ `data` のまま。

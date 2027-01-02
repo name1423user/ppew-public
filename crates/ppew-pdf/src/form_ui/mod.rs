@@ -2,7 +2,9 @@
 //! 値は画面の状態に持ち、保存（自動保存・⌘S）のときに `save_form_values` に渡す。JavaScript は実行しないので、
 //! 計算・検証は動かず値は入力したまま。
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use ppew_pdfcore::form::{FieldInfo, FormInfo};
 use ppew_pdfcore::model::{Entry, FieldKind, FormField};
@@ -13,6 +15,9 @@ use crate::reader_mode::Mode;
 pub const NOTE_SUBSTITUTED: &str = "値は保存します。同梱のフォントに無い字は、異体字はもとの字形、絵文字などは「〓」の見た目になります";
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
 pub const BANNER_TOO_LARGE: &str = "この PDF は大きすぎるため、欄と注釈を読めません";
+pub const BANNER_BIG_FIELD: &str = "名前か中身が大きすぎる欄があり、その欄は記入できません";
+pub const BANNER_CUT: &str =
+    "注釈が多すぎるか大きすぎるため、一部は選んだり直したりできません。ファイルには残ります";
 pub const BANNER_XFA: &str = "この形式のフォームにはまだ記入できません";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,8 +36,6 @@ pub enum Reject {
     Saving,
     /// 消す記入がない。
     NothingToClear,
-    /// 同梱フォントに無い字（受け付けると以後の保存が失敗する）。
-    NoGlyph,
 }
 
 impl Reject {
@@ -46,9 +49,6 @@ impl Reject {
             Self::WrongKind => "この欄ではその操作はできません",
             Self::Saving => "保存しています…",
             Self::NothingToClear => "消す記入はありません",
-            Self::NoGlyph => {
-                "同梱のフォントに無い字（絵文字など）があるため記入できません。打った字なら消してください"
-            }
         }
     }
 }
@@ -76,8 +76,12 @@ pub struct FormState {
     pub banner_closed: bool,
     /// 大きすぎて、欄か注釈を読めなかった。
     pub too_large: bool,
+    /// 上限を超える注釈があり、一部は直せない。
+    pub annots_cut: bool,
     /// 文字欄の編集中の文字。
     pub edit: LineInput,
+    /// 編集中の複数行の欄を、上へ送っている量（px）。カーソルに合わせる。
+    pub scroll: Rc<Cell<f32>>,
     /// 画面に反映した記入のうち、編集の履歴（`History`）にまだ入れていないもの（欄の番号, 値）。
     pub queued: Vec<(usize, String)>,
     /// 欄の色を消しているか（画面の表示だけ。PDF には書かない）。
@@ -151,14 +155,12 @@ pub fn check_text(text: &str, max_len: Option<usize>) -> Result<(), Reject> {
     if text.chars().count() > cap || text.len() > ppew_pdfcore::form::MAX_VALUE_BYTES {
         return Err(Reject::TooLong);
     }
-    check_glyphs(text)
+    Ok(())
 }
 
-fn check_glyphs(text: &str) -> Result<(), Reject> {
-    match ppew_pdfcore::save::missing_glyph(text) {
-        Some(_) => Err(Reject::NoGlyph),
-        None => Ok(()),
-    }
+/// 保存の見た目で置き換わる字があるか。
+fn substituted(text: &str) -> bool {
+    ppew_pdfcore::save::missing_glyph(text).is_some()
 }
 
 /// 選択欄の値。選択肢の値（export）にあるものだけ通す。空は選びなおし（なし）。
@@ -187,6 +189,18 @@ impl FormState {
             return Some(Banner {
                 text: BANNER_TOO_LARGE,
                 closable: false,
+            });
+        }
+        if self.info.too_big > 0 && !self.banner_closed {
+            return Some(Banner {
+                text: BANNER_BIG_FIELD,
+                closable: true,
+            });
+        }
+        if self.annots_cut && !self.banner_closed {
+            return Some(Banner {
+                text: BANNER_CUT,
+                closable: true,
             });
         }
         if !self.fillable() {
@@ -247,15 +261,24 @@ impl FormState {
         self.value(idx).replace("\r\n", "\n").replace('\r', "\n")
     }
 
-    /// 回転して描かれる欄は、触っていなければファイルの見た目をそのまま見せる（GPUI は文字を回せない）。
+    /// 値をファイルの見た目のまま見せるか（重ねて描くと二重になる）。触っていない欄のうち、
+    /// 直せない欄と、回転して描かれる欄（GPUI は文字を回せない）。
     /// shortcut: 書き換えた欄は横書きで重ねる。文字を回せるようになったら直す。
-    pub fn keeps_appearance(&self, idx: usize, widget: usize, page_rotation: i32) -> bool {
+    pub fn keeps_appearance(
+        &self,
+        idx: usize,
+        widget: usize,
+        page_rotation: i32,
+        editable: bool,
+    ) -> bool {
         self.info.fields.get(idx).is_some_and(|f| {
-            matches!(f.kind, FieldKind::Text | FieldKind::Choice)
-                && !self.values.contains_key(&f.name)
+            !self.values.contains_key(&f.name)
                 && !self.saved.contains_key(&f.name)
                 && f.widgets.get(widget).is_some_and(|w| {
-                    w.has_appearance && (w.rotation - page_rotation).rem_euclid(360) != 0
+                    w.has_appearance
+                        && (!editable
+                            || matches!(f.kind, FieldKind::Text | FieldKind::Choice)
+                                && (w.rotation - page_rotation).rem_euclid(360) != 0)
                 })
         })
     }
@@ -399,7 +422,10 @@ impl FormState {
         if f.kind != FieldKind::Text {
             return Err(Reject::WrongKind);
         }
-        check_text(text, f.max_len)?;
+        // 元から上限を超えている値も、変えずに出られるようにする。
+        if self.shown(idx) != text {
+            check_text(text, f.max_len)?;
+        }
         // 改行を揃えただけなら元のままにする。
         let text = if self.shown(idx) == text {
             self.value(idx).to_string()
@@ -471,15 +497,19 @@ impl FormState {
         true
     }
 
-    /// 選択欄の見た目で置き換わる字があるときの知らせ。保存で描くのは、コンボは選んだ表示名、一覧は全部の表示名。
-    pub fn choice_note(&self, idx: usize) -> Option<&'static str> {
+    /// 見た目で置き換わる字があるときの知らせ。保存で描くのは、文字欄は値、コンボは選んだ表示名、一覧は全部の表示名。
+    pub fn glyph_note(&self, idx: usize) -> Option<&'static str> {
         let f = self.info.fields.get(idx)?;
         let value = self.value(idx);
-        (f.kind == FieldKind::Choice
-            && f.options
+        match f.kind {
+            FieldKind::Text => substituted(value),
+            FieldKind::Choice => f
+                .options
                 .iter()
                 .filter(|o| !f.combo || o.export == value)
-                .any(|o| check_glyphs(&o.label).is_err()))
+                .any(|o| substituted(&o.label)),
+            _ => false,
+        }
         .then_some(NOTE_SUBSTITUTED)
     }
 

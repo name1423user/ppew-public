@@ -162,6 +162,11 @@ fn glyph_of(sub: &[u8], c: char) -> Option<u16> {
     (gid != 0).then_some(gid)
 }
 
+/// 異体字の指定と絵文字の連結（単独では描かない字）。
+pub(crate) fn is_selector(c: char) -> bool {
+    matches!(c, '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
 /// `text` のうち `font` に無い字を見た目用に置き換える: 異体字の指定（と絵文字の連結）は落として
 /// もとの字を描き、ほかは「〓」。フォントが読めなければそのまま（部分化が断る）。
 pub(crate) fn drawable(font: &[u8], text: &str) -> String {
@@ -172,7 +177,7 @@ pub(crate) fn drawable(font: &[u8], text: &str) -> String {
         return text.to_string();
     };
     text.chars()
-        .filter(|&c| !matches!(c, '\u{200D}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'))
+        .filter(|&c| !is_selector(c))
         .map(|c| if glyph_of(sub, c).is_some() { c } else { '〓' })
         .collect()
 }
