@@ -5,6 +5,7 @@ mod document;
 mod styles;
 mod xml;
 
+pub(crate) use document::MATH_PARTS;
 pub use document::{XmlLimits, parse_document_xml};
 
 use crate::model::*;

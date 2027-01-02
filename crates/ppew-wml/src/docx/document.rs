@@ -660,6 +660,8 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
                 mark(c, RevisionKind::Delete, start, start, deleted)
             };
             para.revisions.push(m);
+        } else if MATH_PARTS.contains(&c.name.as_str()) {
+            math_part(c, para, len, cx);
         } else {
             let first = para.runs.len();
             // `fldSimple` は上で `fields` に足してある。
@@ -677,6 +679,88 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
                 }
             }
         }
+    }
+}
+
+/// 数式（OMML）の組み立て。平らに並べると別の意味に読めるので、記号を足して1行の式にする。
+pub(crate) const MATH_PARTS: [&str; 10] = [
+    "f", "d", "rad", "sSup", "sSub", "sSubSup", "nary", "m", "limLow", "limUpp",
+];
+
+/// 足した記号はランの文字に入る。保存は元の XML のままで、直した段落は断る（`save/body.rs`）。
+fn math_part(c: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collect) {
+    let pr = c.children.iter().find(|k| k.name.ends_with("Pr") && k.name != "ctrlPr");
+    let chr = |name: &str, default: &str| {
+        let v = pr.and_then(|p| p.child(name)?.attr("val"));
+        v.unwrap_or(default).to_string()
+    };
+    let add = |para: &mut Paragraph, len: &mut usize, at: usize, front: bool, s: &str| {
+        let run = match front {
+            true => para.runs.get_mut(at),
+            false => para.runs.last_mut(),
+        };
+        if let Some(r) = run {
+            match front {
+                true => r.text.insert_str(0, s),
+                false => r.text.push_str(s),
+            }
+            *len += s.chars().count();
+        }
+    };
+    let mut seen = 0;
+    for part in c.children.iter().filter(|k| !k.name.ends_with("Pr")) {
+        let first = para.runs.len();
+        let text = text_of(part);
+        let wrap = text.chars().count() > 1 && !text.chars().all(char::is_alphanumeric);
+        let (mut before, mut after) = (String::new(), "");
+        match (c.name.as_str(), part.name.as_str()) {
+            ("f", "num" | "den") if wrap => (before, after) = ("(".into(), ")"),
+            ("sSup" | "sSubSup", "sup") | ("limUpp", "lim") | ("nary", "sup") => before = "^".into(),
+            ("sSub" | "sSubSup", "sub") | ("limLow", "lim") | ("nary", "sub") => before = "_".into(),
+            _ => {}
+        }
+        if matches!(before.as_str(), "^" | "_") && wrap {
+            before.push('(');
+            after = ")";
+        }
+        match (c.name.as_str(), part.name.as_str()) {
+            ("f", "den") => before.insert(0, '/'),
+            ("d", _) if seen == 0 => before = chr("begChr", "("),
+            ("d", _) => before = chr("sepChr", "|"),
+            ("rad", "e") => {
+                before = "√".into();
+                if wrap {
+                    before.push('(');
+                    after = ")";
+                }
+            }
+            ("m", "mr") if seen > 0 => before = ";".into(),
+            _ => {}
+        }
+        if c.name == "nary" && seen == 0 && !text.is_empty() {
+            before.insert_str(0, &chr("chr", "∫"));
+        }
+        if c.name == "m" {
+            // 行の中の要素は「,」で分ける。
+            for (i, e) in part.children.iter().filter(|e| e.name == "e").enumerate() {
+                let at = para.runs.len();
+                collect_runs(e, para, len, cx);
+                if i > 0 && para.runs.len() > at {
+                    add(para, len, at, true, ",");
+                }
+            }
+        } else {
+            collect_runs(part, para, len, cx);
+        }
+        if para.runs.len() > first {
+            add(para, len, first, true, &before);
+            add(para, len, first, false, after);
+            seen += 1;
+        }
+    }
+    if c.name == "d" && seen > 0 {
+        let end = chr("endChr", ")");
+        add(para, len, 0, false, &end);
     }
 }
 
@@ -1174,6 +1258,27 @@ mod tests {
         assert_eq!(head.color.as_deref(), Some("FFFFFF"));
         assert!(head.bold && head.valign == CellVAlign::Bottom);
         assert_eq!(t.layout.looks[&(1, 0)].fill.as_deref(), Some("EEEEEE"));
+    }
+
+    #[test]
+    fn a_formula_reads_as_the_same_formula() {
+        let r = |t: &str| format!("<m:r><m:t>{t}</m:t></m:r>");
+        let frac = format!(
+            "<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f>",
+            r("a+b"),
+            r("c")
+        );
+        let delim = format!("<m:d><m:e>{}</m:e></m:d>", r("x"));
+        let sup = format!("<m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup>", r("y"), r("2"));
+        let x = format!(
+            "<w:document xmlns:w=\"w\" xmlns:m=\"m\"><w:body><w:p><m:oMath>{frac}{delim}{sup}</m:oMath></w:p></w:body></w:document>"
+        );
+        let d = parse_document_xml(x.as_bytes(), "d", &XmlLimits::default()).unwrap();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "(a+b)/c(x)y^2");
     }
 
     #[test]
