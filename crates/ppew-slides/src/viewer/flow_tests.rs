@@ -2463,7 +2463,11 @@ fn long_comment_input_wraps() {
 #[test]
 fn notes_pane_can_be_dragged_taller() {
     let mut app = App::new("notes-resize");
-    app.update(|v, _, cx| v.toggle_notes(cx));
+    // 欄の開け閉めは設定に覚えるので、ほかのテストの後でも開くようにする。
+    app.update(|v, _, cx| {
+        v.notes.show();
+        cx.notify();
+    });
     app.settle();
     let from = app.find("notes-resize").unwrap().center();
     let to = point(from.x, from.y - px(100.));
