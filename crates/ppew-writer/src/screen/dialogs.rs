@@ -1,11 +1,11 @@
 //! 確認のダイアログと、道具バーの下の通知の帯。
 // mutants: untested — GPUI の要素の組み立て（決まりは external_change・markdown_save・notices・autosave でテスト済み）
 
-use ppew_wml::model::ProtectionKind;
 use gpui::{Context, Deferred, Window, div, prelude::*, px};
 use ppew_ui::dialog::dialog;
 use ppew_ui::notice::{self, Kind};
 use ppew_ui::{button, theme};
+use ppew_wml::model::ProtectionKind;
 
 use super::APP;
 use crate::{WriterApp, external_change, markdown_save, screen_text};

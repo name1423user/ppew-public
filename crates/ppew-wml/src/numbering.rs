@@ -297,7 +297,12 @@ pub(crate) fn new_list_def(num: &mut Numbering, ordered: bool) -> u32 {
 
 /// 定義の無い段へ下げると記号も字下げも消えるので、一番近い浅い段を写して足す。
 fn add_level(num: &mut Numbering, num_id: u32, level: u32) {
-    let Some(abs) = num.nums.iter().find(|n| n.id == num_id).map(|n| n.abstract_id) else {
+    let Some(abs) = num
+        .nums
+        .iter()
+        .find(|n| n.id == num_id)
+        .map(|n| n.abstract_id)
+    else {
         return;
     };
     let Some(a) = num.abstracts.iter_mut().find(|a| a.id == abs) else {
@@ -319,7 +324,11 @@ fn add_level(num: &mut Numbering, num_id: u32, level: u32) {
         .text
         .replace(&format!("%{}", new.level + 1), &format!("%{}", level + 1));
     // 記号フォントの字は、写した段にはフォントが付かないので普通の記号にする。
-    if new.text.chars().any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c)) {
+    if new
+        .text
+        .chars()
+        .any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
+    {
         new.text = "•".into();
     }
     new.level = level;

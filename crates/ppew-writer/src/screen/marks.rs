@@ -1,11 +1,11 @@
 //! 紙の余白の印と、押した1件の吹き出し。状態の帯の「変更履歴」のメニュー。決まりは `crate::marks`。
 // mutants: untested — GPUI の要素の組み立て（決まりは marks・comments_ui・revisions_ui・footnotes_ui でテスト済み）
 
-use ppew_wml::model::ProtectionKind;
 use gpui::{Context, FontWeight, Window, div, point, prelude::*, px};
 use ppew_ui::menu::{menu, menu_anchor, menu_anchor_up, menu_row, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{button, icon, theme};
+use ppew_wml::model::ProtectionKind;
 use ppew_wml::revisions::RevisionView;
 
 use super::{APP, Menu};
@@ -261,8 +261,8 @@ impl WriterApp {
                     .child(self.mark_button("cm-del", "削除", cx, move |v, _, cx| {
                         v.act(cx, |t| {
                             t.permitting(ProtectionKind::Comments, |t| {
-                                    t.edit_document(|e| e.delete_comment(id));
-                                });
+                                t.edit_document(|e| e.delete_comment(id));
+                            });
                         })
                     }));
             }

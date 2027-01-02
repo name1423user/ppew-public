@@ -14,8 +14,10 @@ use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
 use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects, changed_at};
 use ppew_wml::linked::LinkedNumbers;
-use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Protection, ProtectionKind, Run,
-    VertAlign};
+use ppew_wml::model::{
+    Align, Block, Document, LineRule, ParaProps, Paragraph, Protection, ProtectionKind, Run,
+    VertAlign,
+};
 use ppew_wml::save::SaveCheck;
 use std::sync::Arc;
 
@@ -914,14 +916,21 @@ impl TextInput {
 
     /// `offset` が文字の途中なら、その文字の頭へ。
     fn snap(&self, block: usize, offset: usize) -> usize {
-        self.stops(block).take_while(|&i| i <= offset).last().unwrap_or(0)
+        self.stops(block)
+            .take_while(|&i| i <= offset)
+            .last()
+            .unwrap_or(0)
     }
 
     /// `offset` の隣の境目。
     fn step(&self, block: usize, offset: usize, forward: bool) -> usize {
         match forward {
             true => self.stops(block).find(|&i| i > offset).unwrap_or(offset),
-            false => self.stops(block).take_while(|&i| i < offset).last().unwrap_or(0),
+            false => self
+                .stops(block)
+                .take_while(|&i| i < offset)
+                .last()
+                .unwrap_or(0),
         }
     }
 
@@ -2723,7 +2732,6 @@ mod tests {
         assert!(t.protection().is_some());
     }
 
-
     #[test]
     fn the_caret_never_stops_inside_a_character() {
         // 異体字（葛 + U+E0100）と肌色つきの絵文字。
@@ -2731,7 +2739,13 @@ mod tests {
         t.insert("葛\u{e0100}👍\u{1f3fd}");
         t.key(Key::Left, false);
         assert_eq!(t.head().offset, 2);
-        t.click(Pos { block: 0, offset: 1 }, false);
+        t.click(
+            Pos {
+                block: 0,
+                offset: 1,
+            },
+            false,
+        );
         assert_eq!(t.head().offset, 0);
         t.key(Key::Right, false);
         t.key(Key::Delete, false);
@@ -2740,5 +2754,4 @@ mod tests {
         t.key(Key::Backspace, false);
         assert_eq!(t.len(0), 0);
     }
-
 }
