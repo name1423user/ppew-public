@@ -306,6 +306,7 @@ fn add_figure(d: &mut Document, p: &mut Paragraph, wrap: Wrap, w: u64, h: u64, a
     d.media.insert("/a.png".into(), vec![1u8].into());
     p.images.push(d.images.len());
     d.images.push(Image {
+        crop: [0; 4],
         rel_id: None,
         wrap,
         size: Some((w * 12700, h * 12700)),

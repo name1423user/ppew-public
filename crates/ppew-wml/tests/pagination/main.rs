@@ -620,6 +620,7 @@ fn pagination_match_square_wrap_narrows_lines_beside_the_figure() {
         let mut d = Document::new_blank();
         d.body = vec![para(100), para(100)];
         d.images = vec![Image {
+            crop: [0; 4],
             rel_id: None,
             wrap,
             size: Some((200 * 12700, 40 * 12700)),

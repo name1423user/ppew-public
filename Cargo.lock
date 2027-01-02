@@ -5432,6 +5432,7 @@ dependencies = [
  "ppew-sml",
  "ppew-ui",
  "ppew-wml",
+ "unicode-segmentation",
 ]
 
 [[package]]

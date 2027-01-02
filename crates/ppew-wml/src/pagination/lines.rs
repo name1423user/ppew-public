@@ -9,7 +9,7 @@ use std::sync::Arc;
 use parley::fontique::Synthesis;
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, IndentOptions, LayoutContext,
-    LineBreak, StyleProperty,
+    LineBreak, OverflowWrap, StyleProperty,
 };
 
 use super::faces::{face_id, family_stack, sources};
@@ -467,6 +467,17 @@ fn build(
         FontFamilyName::Named(FAMILY.into()),
     )));
     b.push_default(StyleProperty::LineBreak(LineBreak::Strict));
+    // 幅に入らない長い半角の語（URL）は、Word と同じく途中で折る。和文に掛けると禁則が崩れる。
+    let mut from = 0;
+    for word in text.split_inclusive(|c: char| !c.is_ascii_graphic()) {
+        let len = word.trim_end_matches(|c: char| !c.is_ascii_graphic()).len();
+        // 短い語まで指定すると描画のまとまりが細切れになる。
+        if len >= 12 {
+            let wrap = StyleProperty::OverflowWrap(OverflowWrap::BreakWord);
+            b.push(wrap, from..from + len);
+        }
+        from += word.len();
+    }
     if fonts.vertical {
         b.push_default(StyleProperty::FontFeatures("\"vert\"".into()));
     }
@@ -776,6 +787,12 @@ mod tests {
             .map(|r| t[r.clone()].chars().count())
             .collect();
         assert_eq!(n, [3, 3, 3, 1]);
+    }
+
+    #[test]
+    fn a_long_word_wraps_inside_the_width() {
+        let (t, l) = lay(&"a".repeat(100), 100.0, &ParaFormat::default());
+        assert!(l.ranges.len() > 1, "{t}");
     }
 
     #[test]

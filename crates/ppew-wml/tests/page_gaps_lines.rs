@@ -223,6 +223,7 @@ fn underline_splits_where_the_baseline_shift_changes() {
 fn with_picture(d: &mut Document, at: &[usize]) {
     d.media.insert("/word/media/a.png".into(), vec![1u8].into());
     d.images = vec![Image {
+        crop: [0; 4],
         rel_id: None,
         wrap: Wrap::Behind,
         size: Some((127_000, 127_000)),

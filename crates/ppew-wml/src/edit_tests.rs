@@ -35,6 +35,7 @@ fn editor() -> Editor {
         Block::Paragraph(second),
     ];
     d.images = vec![Image {
+        crop: [0; 4],
         rel_id: None,
         wrap: Wrap::Inline,
         size: None,
@@ -87,4 +88,41 @@ fn joined_markers_are_kept_once() {
     keep_joined(&mut dst, &[run("d", 1), marker.clone()]);
     keep_joined(&mut dst, std::slice::from_ref(&marker));
     assert_eq!(dst, [run("d", 0), marker]);
+}
+
+#[test]
+fn select_all_takes_a_picture_only_last_paragraph() {
+    let mut d = Document::new_blank();
+    let text = Run {
+        text: "あ".into(),
+        ..Default::default()
+    };
+    let picture = Run {
+        image: Some(0),
+        ..Default::default()
+    };
+    d.body = vec![
+        Block::Paragraph(para(Source::default(), vec![text])),
+        Block::Paragraph(para(Source::default(), vec![picture])),
+    ];
+    let mut ed = Editor::new(d);
+    let (from, to) = (
+        Pos {
+            block: 0,
+            offset: 0,
+        },
+        Pos {
+            block: 1,
+            offset: 0,
+        },
+    );
+    ed.apply(Edit::DeleteRange { from, to }).expect("delete");
+    let [Block::Paragraph(p)] = &ed.document().body[..] else {
+        panic!()
+    };
+    assert!(
+        p.runs
+            .iter()
+            .all(|r| r.image.is_none() && r.text.is_empty())
+    );
 }

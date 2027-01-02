@@ -5,6 +5,7 @@ mod document;
 mod styles;
 mod xml;
 
+pub(crate) use document::MATH_PARTS;
 pub use document::{XmlLimits, parse_document_xml};
 
 use crate::model::*;
@@ -242,7 +243,12 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
         ) = styles::parse_styles_xml(&xml, &r.part, budget, &mut styled.fonts)?;
     }
     let hidden = hidden_styles(&styled);
-    let (mut doc, marks) = parse_document_marks(&xml, &main, budget, hidden)?;
+    let table_styles = match by_type("/styles") {
+        Some(r) => styles::parse_table_styles(&pkg.read_xml_part(&r.part)?, budget)?,
+        None => Default::default(),
+    };
+    // shortcut: ヘッダー・脚注の中の表は、表スタイルの塗りを出さない。
+    let (mut doc, marks) = parse_document_marks(&xml, &main, budget, hidden, table_styles)?;
     doc.form_fields = crate::form_fill::read(&xml);
     drop(xml);
     doc.main_part = main.clone();
@@ -275,6 +281,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
             doc.mirror_margins,
             doc.default_tab_stop,
             doc.track_revisions,
+            doc.protection,
         ) = styles::parse_settings(&pkg.read_xml_part(&r.part)?, budget)?;
         doc.external_rels.extend(read_rels(pkg, &r.part, budget)?.1);
     }

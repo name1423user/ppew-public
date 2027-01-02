@@ -1182,6 +1182,18 @@ fn open_wraps<'a>(
         .collect()
 }
 
+/// 分数・添字などの組み立てのある数式を持つか。
+fn has_math_parts(n: &Raw) -> bool {
+    fn parts(n: &Raw) -> bool {
+        let name = n.name.as_str();
+        crate::docx::MATH_PARTS.contains(&name) || n.kids.iter().any(parts)
+    }
+    n.kids.iter().any(|k| match k.name.as_str() {
+        "oMath" => parts(k),
+        _ => has_math_parts(k),
+    })
+}
+
 /// リンクの包みの要素か。
 fn is_link(n: &Raw) -> bool {
     n.name == "hyperlink"
@@ -1376,6 +1388,17 @@ pub(super) fn paragraph_xml<'a>(
         if let Ok(x) = resolved_paragraph(xml, pfx, p, (o, raw), sib.decisions) {
             return Ok(x);
         }
+    }
+    // 数式は画面用の記号を足した文字で持つので、文字を直した段落は書けない。
+    let math_moved = p.runs.iter().any(|r| {
+        moved_from(r)
+            .and_then(|(_, j)| sib.raw.get(j))
+            .is_some_and(has_math_parts)
+    });
+    if math_moved || orig.is_some_and(|(o, raw)| o.runs != p.runs && has_math_parts(raw)) {
+        return Err(SaveError::Unsupported(
+            "数式のある段落の文字は、まだ直せません",
+        ));
     }
     let own = orig.map(|(o, _)| o);
     // 割った・つないだ後の段落は、元の段落のどれかのフィールドを持つ。表示値の書き換えは保存できない

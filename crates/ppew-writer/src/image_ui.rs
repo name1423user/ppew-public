@@ -185,6 +185,34 @@ pub fn pixel_size(ext: &str, b: &[u8]) -> Option<(u32, u32)> {
     (wh.0 > 0 && wh.1 > 0).then_some(wh)
 }
 
+pub const MSG_CUT_OFF: &str = "画像が途中で切れています";
+
+/// 終わりまであるか（途中で切れた画像は、空白や灰色になって入る）。形だけを見て、復号はしない。
+pub fn complete(ext: &str, b: &[u8]) -> bool {
+    match ext {
+        // `IEND` の塊まで、長さのとおりに続く。
+        "png" => {
+            let mut at = 8;
+            while let Some(head) = b.get(at..at + 8) {
+                let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+                at = at.saturating_add(len).saturating_add(12);
+                if &head[4..] == b"IEND" {
+                    return at <= b.len();
+                }
+            }
+            false
+        }
+        // 最後の走査（`SOS`）の後に終わりの印がある。走査の中身に `FF D9` は現れない。
+        "jpeg" => b
+            .windows(2)
+            .rposition(|w| w == [0xFF, 0xDA])
+            .is_some_and(|i| b[i..].windows(2).any(|w| w == [0xFF, 0xD9])),
+        "gif" => b.iter().rev().find(|&&c| c != 0) == Some(&0x3B),
+        "bmp" => le32(b, 2).is_some_and(|size| size as usize <= b.len()),
+        _ => true,
+    }
+}
+
 /// 画素の大きさ → 挿入するときの EMU（1画素 = 96 dpi、本文の幅 `FIT_WIDTH_EMU` を超えるなら縦横比を保って収める）。
 pub fn fit_emu(w: u32, h: u32) -> (u64, u64) {
     // 宣言された寸法は信用しない（あふれ防止に 65535 画素まで）。
@@ -206,6 +234,9 @@ pub fn prepare(path: &std::path::Path, bytes: &[u8]) -> Result<(&'static str, u6
         return Err("画像が大きすぎます".to_string());
     }
     let (w, h) = pixel_size(ext, bytes).ok_or("画像の大きさを読めませんでした")?;
+    if !complete(ext, bytes) {
+        return Err(MSG_CUT_OFF.to_string());
+    }
     let (cx, cy) = fit_emu(w, h);
     Ok((ext, cx, cy))
 }
@@ -294,6 +325,9 @@ mod image_ui {
         ];
         v.extend(w.to_be_bytes());
         v.extend(h.to_be_bytes());
+        // IHDR の残りと CRC、空の IEND。
+        v.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        v.extend([0, 0, 0, 0, b'I', b'E', b'N', b'D', 0, 0, 0, 0]);
         v
     }
 
@@ -344,6 +378,12 @@ mod image_ui {
         assert_eq!(prepare(p, &png(10, 10)).map(|x| x.0), Ok("png"));
         assert!(prepare(std::path::Path::new("a.txt"), &png(1, 1)).is_err());
         assert!(prepare(p, b"nope").is_err());
+        let cut = png(10, 10);
+        assert_eq!(
+            prepare(p, &cut[..cut.len() - 6]),
+            Err(MSG_CUT_OFF.to_string())
+        );
+        assert!(!complete("jpeg", &[0xFF, 0xD8, 0xFF, 0xDA, 0, 2, 1, 2]));
     }
 
     #[test]

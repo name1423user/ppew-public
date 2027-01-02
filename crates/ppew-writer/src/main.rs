@@ -68,7 +68,7 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, ExternalPaths, FocusHandle,
     KeyDownEvent, PathPromptOptions, Pixels, Point, ScrollHandle, UTF16Selection, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
+    WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, prepare_fonts};
@@ -87,7 +87,7 @@ use reader_mode::ReaderMode;
 use screen_text::{FocusKey, LineCombo};
 
 use outline::{Heading, headings};
-use page_view::PageView;
+use page_view::{PX_PER_PT, PageView};
 use screen::Menu;
 use styles_ui::ListKind;
 use text_input::{ALIGN_ITEMS, EFFECT_ITEMS, Effect, Key, TextInput};
@@ -1701,11 +1701,38 @@ impl WriterApp {
         cx.notify();
     }
 
+    /// `block`（`Other` を除いた通し番号）の段落の先頭が、画面の上に来るように送る。
     fn jump_to_heading(&mut self, block: usize, cx: &mut Context<Self>) {
-        if let Some(page) = self.open.as_ref().and_then(|o| o.view.page_of_block(block)) {
-            self.scroll.scroll_to_item(page / self.columns());
-            cx.notify();
+        let Some(o) = self.open.as_ref() else { return };
+        let doc = o.input.editor().document();
+        let shown = doc.body.iter().enumerate();
+        let mut shown = shown.filter(|(_, b)| !matches!(b, ppew_wml::model::Block::Other(_)));
+        let at = shown.nth(block).and_then(|(body, _)| {
+            o.view.caret_map(doc).caret(Pos {
+                block: body,
+                offset: 0,
+            })
+        });
+        // 位置の分かる段落は、その行まで。分からなければ（縦書き・表）ページを送る。
+        let line = at.and_then(|(page, r)| {
+            let b = *self.page_bounds.borrow().get(page)?;
+            (b.size.width > px(0.)).then(|| b.origin.y + px(r.y * PX_PER_PT * self.page_scale))
+        });
+        match line {
+            Some(y) => {
+                let top = self.scroll.bounds().origin.y + px(24.);
+                let offset = self.scroll.offset();
+                self.scroll
+                    .set_offset(point(offset.x, (offset.y + top - y).min(px(0.))));
+            }
+            None => {
+                let Some(page) = o.view.page_of_block(block) else {
+                    return;
+                };
+                self.scroll.scroll_to_item(page / self.columns());
+            }
         }
+        cx.notify();
     }
 
     /// 見えているページ（前の描画の位置と上下に半画面）とキャレットを追う先だけ描画の準備をし、

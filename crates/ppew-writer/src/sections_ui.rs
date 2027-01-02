@@ -6,6 +6,7 @@
 use ppew_ui::line_input::LineInput;
 use ppew_wml::edit::{EditError, Editor, Pos};
 use ppew_wml::header_text::header_footer_line;
+use ppew_wml::model::ProtectionKind;
 use ppew_wml::model::{
     Block, Document, HeaderFooterKind, HeaderFooterScope, PageField, SectionBreak,
 };
@@ -409,7 +410,18 @@ impl Prompt {
             t.edit_selection(|e, at, _| e.create_style(at, &name).map(|_| ()));
             return;
         }
-        t.edit_document(|e| self.commit(e, author));
+        let allow = match self.kind {
+            PromptKind::NewComment(..) | PromptKind::Reply(_) => Some(ProtectionKind::Comments),
+            PromptKind::Field(_) => Some(ProtectionKind::Forms),
+            _ => None,
+        };
+        let run = |t: &mut TextInput| {
+            t.edit_document(|e| self.commit(e, author));
+        };
+        match allow {
+            Some(kind) => t.permitting(kind, run),
+            None => run(t),
+        }
     }
 
     /// 欄の文字で文書を直す。改行は取り除く（1段落の文字にする）。

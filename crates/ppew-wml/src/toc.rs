@@ -39,6 +39,28 @@ pub fn heading_level(doc: &Document, p: &Paragraph) -> Option<u32> {
     level_of(&id, &["heading", "見出し"]).or_else(|| level_of(&name, &["heading", "見出し"]))
 }
 
+/// 目次の段落と、その行き先の見出しの `body` の番号の組（目次に出る順に見出しを探す）。
+pub fn toc_targets(doc: &Document) -> Vec<(usize, usize)> {
+    let heads = entries(doc, 9);
+    let mut from = 0;
+    let lines = doc.body.iter().enumerate().filter_map(|(i, b)| match b {
+        Block::Paragraph(p) if toc_level(doc, p).is_some() => Some((i, text(p))),
+        _ => None,
+    });
+    lines
+        .filter_map(|(i, line)| {
+            // 末尾のタブから後ろはページ番号。手前に番号が付くことがある。
+            let title = line.rsplit_once('\t').map_or(line.as_str(), |t| t.0);
+            let hit = |e: &TocEntry| title.ends_with(e.text.trim());
+            // 続きから探し、無ければ頭から
+            let found = heads[from..].iter().position(hit).map(|k| from + k);
+            let k = found.or_else(|| heads.iter().position(hit))?;
+            from = k + 1;
+            Some((i, heads[k].block))
+        })
+        .collect()
+}
+
 fn toc_level(doc: &Document, p: &Paragraph) -> Option<u32> {
     if let Some(l) = p
         .style_id

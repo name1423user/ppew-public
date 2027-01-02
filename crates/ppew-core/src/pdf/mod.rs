@@ -87,7 +87,7 @@ pub fn export_presentation(
         links.push(
             areas
                 .into_iter()
-                .map(|(r, url)| (r, url.to_owned()))
+                .map(|(r, url)| (r, PdfLink::Url(url.to_owned())))
                 .collect(),
         );
     }
@@ -99,6 +99,18 @@ pub fn export_presentation(
 /// 同じフォルダの一時ファイルに書き切ってから差し替えるので、失敗しても元のファイルは残る。
 pub fn export_pdf(lists: &[DisplayList], path: &Path, existing: Existing) -> Result<(), PdfError> {
     export_pdf_with_outline(lists, &[], path, existing)
+}
+
+/// しおりと、ページごとの押せる所を付けて保存する。
+pub fn export_pdf_with_links(
+    lists: &[DisplayList],
+    outline: &[OutlineEntry],
+    links: &[PageLinks],
+    path: &Path,
+    existing: Existing,
+) -> Result<(), PdfError> {
+    let bytes = render(lists, outline, links)?;
+    Ok(crate::fsio::export(path, existing, &bytes)?)
 }
 
 /// `export_pdf` にしおり（アウトライン）を付ける。`outline` が空なら `export_pdf` と同じバイト列。
@@ -162,11 +174,29 @@ pub fn render_pdf_with_outline(
     render(lists, outline, &[])
 }
 
-/// ページごとのリンク（範囲と URL）。
-type PageLinks = Vec<(TextRect, String)>;
+/// PDF の中で押せる所の行き先。
+#[derive(Debug, Clone, PartialEq)]
+pub enum PdfLink {
+    Url(String),
+    /// 文書の中のページ（0 始まり）と、上端からのポイント。
+    Page(usize, f32),
+}
+
+/// ページごとのリンク（範囲と行き先）。
+pub type PageLinks = Vec<(TextRect, PdfLink)>;
 
 /// PDF を開いた側が黙って実行しないように、アプリで開くのと同じ種類（http・https・mailto）だけ付ける。
-fn link_annotation(area: &TextRect, url: &str) -> Option<LinkAnnotation> {
+fn link_annotation(area: &TextRect, link: &PdfLink, pages: usize) -> Option<LinkAnnotation> {
+    let rect = Rect::from_xywh(area.x, area.y, area.width, area.height)?;
+    let url = match link {
+        PdfLink::Url(url) => url,
+        // 範囲の外のページは krilla が panic する
+        PdfLink::Page(page, y) => {
+            let dest = XyzDestination::new(*page, KPoint::from_xy(0.0, y.max(0.0)));
+            return (*page < pages)
+                .then(|| LinkAnnotation::new(rect, Target::Destination(dest.into())));
+        }
+    };
     let (scheme, _) = url.split_once(':')?;
     if !["http", "https", "mailto"]
         .iter()
@@ -174,7 +204,6 @@ fn link_annotation(area: &TextRect, url: &str) -> Option<LinkAnnotation> {
     {
         return None;
     }
-    let rect = Rect::from_xywh(area.x, area.y, area.width, area.height)?;
     let action = LinkAction::new(url.to_owned());
     Some(LinkAnnotation::new(rect, Target::Action(action.into())))
 }
@@ -197,8 +226,8 @@ fn render(
         let mut surface = page.surface();
         let drawn = draw_list(&mut surface, list, &fonts, &mut images);
         surface.finish();
-        for (area, url) in links.get(page_no).into_iter().flatten() {
-            if let Some(a) = link_annotation(area, url) {
+        for (area, link) in links.get(page_no).into_iter().flatten() {
+            if let Some(a) = link_annotation(area, link, lists.len()) {
                 page.add_annotation(a.into());
             }
         }

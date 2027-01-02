@@ -173,6 +173,7 @@ fn delete_within_and_across_paragraphs() {
     let mut d = Document::new_blank();
     d.body = vec![Block::Paragraph(para(vec![run("ab")])), Block::Paragraph(b)];
     d.images = vec![Image {
+        crop: [0; 4],
         rel_id: None,
         wrap: Wrap::Inline,
         size: None,
