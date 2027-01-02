@@ -464,6 +464,8 @@ impl PdfApp {
         if !self.edit_mode().allows_edit() {
             return bar.child(text(self.cannot_edit_text(), 12., theme::TEXT_MUTED));
         }
+        // 狭い窓では折り返して、分割と結合まで出す。
+        bar = bar.flex_wrap().h_auto().py(px(6.));
         for (i, (item, label)) in ITEMS.into_iter().enumerate() {
             bar = bar.child(
                 button::normal(("page-op", i), label, APP)

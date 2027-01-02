@@ -1838,3 +1838,15 @@ fn window_sign_dialog_buttons_are_reachable_in_a_low_window() {
     win.press("sign-cancel");
     assert!(win.read(|v| v.sign.is_none()));
 }
+
+#[test]
+fn window_page_tools_wrap_in_a_narrow_window() {
+    let path = desk("page-narrow").join("a.pdf");
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let mut win = Win::open(900., 700., move |_, cx| PdfApp::new(Some(path), cx));
+    win.press("tab-page");
+    win.press("page-split");
+    assert!(win.shown("merge-run"));
+    win.keys("escape");
+    win.press("page-merge");
+}
