@@ -541,6 +541,7 @@ mod tests {
             },
             kind: ShapeKind::Picture(Picture {
                 shown: None,
+                line: None,
                 descr: String::new(),
                 image: Image {
                     part: String::new(),

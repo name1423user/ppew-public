@@ -1067,6 +1067,13 @@ impl Writer<'_> {
         {
             c.set("descr", (!n.descr.is_empty()).then(|| n.descr.clone()));
         }
+        if b.map_or(n.line.is_some(), |b| b.line != n.line) {
+            el.ensure("p:spPr", SP_ORDER).put(
+                &["a:ln"],
+                Some(line_el("a:ln", n.line.as_ref())),
+                SPPR_ORDER,
+            );
+        }
         if b.is_none_or(|b| b.shadow != n.shadow) && (b.is_some() || n.shadow.is_some()) {
             el.ensure("p:spPr", SP_ORDER).put(
                 &["a:effectLst", "a:effectDag"],
@@ -1744,6 +1751,7 @@ mod tests {
     fn pic(part: &str, data: &[u8]) -> Picture {
         Picture {
             shown: None,
+            line: None,
             descr: String::new(),
             image: Image {
                 part: part.to_owned(),
@@ -2288,6 +2296,7 @@ mod tests {
         let mut el = parse(PIC);
         let cropped = Picture {
             shown: None,
+            line: None,
             crop: [1000, 0, 2000, 0],
             ..old.clone()
         };
@@ -2302,6 +2311,7 @@ mod tests {
         // 画像と影を変えた
         let new = Picture {
             shown: None,
+            line: None,
             shadow: Some(shadow100()),
             ..pic("", PNG)
         };
@@ -2424,6 +2434,7 @@ mod tests {
         let s = Shape {
             kind: ShapeKind::Picture(Picture {
                 shown: None,
+                line: None,
                 crop: [1, 0, 0, 0],
                 ..pic("/ppt/media/image1.png", b"x")
             }),

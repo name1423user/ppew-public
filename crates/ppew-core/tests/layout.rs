@@ -306,6 +306,7 @@ fn sample_slide() -> Slide {
                 tf(40.0, 320.0, 100.0, 100.0),
                 ShapeKind::Picture(Picture {
                     shown: None,
+                    line: None,
                     descr: String::new(),
                     image: img.clone(),
                     crop: [10_000, 0, 10_000, 0],
@@ -910,6 +911,7 @@ fn layout_picture_crop_origin_and_size() {
             tf(0.0, 0.0, 100.0, 50.0),
             ShapeKind::Picture(Picture {
                 shown: None,
+                line: None,
                 descr: String::new(),
                 image: img,
                 crop: [20_000, 10_000, 30_000, 40_000],

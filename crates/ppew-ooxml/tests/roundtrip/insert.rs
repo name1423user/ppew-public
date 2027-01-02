@@ -108,6 +108,7 @@ fn geometry(preset: &str, fill: Option<Fill>, body: Option<TextBody>) -> ShapeKi
 fn picture(part: &str, data: &[u8]) -> ShapeKind {
     ShapeKind::Picture(Picture {
         shown: None,
+        line: None,
         descr: String::new(),
         image: Image {
             part: part.into(),

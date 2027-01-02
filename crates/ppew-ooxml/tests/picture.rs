@@ -41,6 +41,7 @@ fn received(blip_kids: &str, sp_pr_end: &str) -> Picture {
                     media: None,
                     descr: String::new(),
                     shown: None,
+                    line: None,
                 }),
                 source: SourceRef::default(),
                 inherited: false,
@@ -97,4 +98,11 @@ fn blip_effects_are_applied_to_what_is_drawn() {
     let p = received("<a:grayscl/>", "");
     assert!(p.shown.is_some_and(|s| s != p.image.data));
     assert!(received("<a:alphaModFix/>", "").shown.is_none());
+}
+
+#[test]
+fn picture_outline_is_read() {
+    let ln = r#"<a:ln w="25400"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln>"#;
+    let line = received("", ln).line.unwrap();
+    assert_eq!(line.width, Emu(25_400));
 }

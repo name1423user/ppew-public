@@ -598,6 +598,7 @@ impl Loader<'_> {
                 };
                 ShapeKind::Picture(Picture {
                     shown: None,
+                    line: None,
                     descr: String::new(),
                     image,
                     crop: [c(0x0102), c(0x0100), c(0x0103), c(0x0101)],

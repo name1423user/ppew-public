@@ -27,6 +27,7 @@ fn render(kind: MediaKind, external: bool, poster: bool) -> String {
         },
         kind: ShapeKind::Picture(Picture {
             shown: None,
+            line: None,
             descr: String::new(),
             image: Image {
                 part: "ppt/media/p.png".into(),

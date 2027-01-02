@@ -720,6 +720,7 @@ pub fn insert_op(
                 centered(size, w, h),
                 ShapeKind::Picture(Picture {
                     shown: None,
+                    line: None,
                     descr: String::new(),
                     image: Image {
                         part,
@@ -1204,6 +1205,7 @@ mod tests {
         child.id = 40;
         child.kind = ShapeKind::Picture(Picture {
             shown: None,
+            line: None,
             descr: String::new(),
             image: image("/ppt/media/ppew-image2.png"),
             crop: [0; 4],

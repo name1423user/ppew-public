@@ -372,6 +372,9 @@ impl Builder {
                 if cropped {
                     self.push(DisplayItem::Pop);
                 }
+                if let Some(line) = &p.line {
+                    self.line(geometry::rect(size.width, size.height), line);
+                }
                 if let Some(m) = &p.media {
                     self.media_overlay(fonts, m, !p.image.data.is_empty(), size);
                 }

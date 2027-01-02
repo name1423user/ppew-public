@@ -635,6 +635,8 @@ pub struct Picture {
     pub descr: String,
     /// 効果（透明度・白黒など）を掛けた、描くときだけの中身。保存には使わない。
     pub shown: Option<Arc<[u8]>>,
+    /// 枠の線（`p:spPr/a:ln`、無ければ様式）。
+    pub line: Option<Line>,
 }
 
 /// 動画・音声の種類。

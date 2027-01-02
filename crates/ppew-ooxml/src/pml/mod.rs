@@ -1252,6 +1252,11 @@ impl<'a> Loader<'a> {
                             shown,
                             image,
                             crop: [c("l"), c("t"), c("r"), c("b")],
+                            line: outline(
+                                &self.colors(ctx),
+                                &el.child("p:spPr").into_iter().collect::<Vec<_>>(),
+                                el.child("p:style"),
+                            ),
                             shadow: self.shadow(
                                 &self.colors(ctx),
                                 &el.child("p:spPr").into_iter().collect::<Vec<_>>(),
@@ -1373,37 +1378,7 @@ impl<'a> Loader<'a> {
         {
             *angle = a;
         }
-        let style_ln = || {
-            let r = style_ref("a:lnRef")?;
-            let s = cc.theme.format_style("a:lnStyleLst", r.attr_i64("idx")?)?;
-            Some((s, r))
-        };
-        geometry.line = sp_prs
-            .iter()
-            .filter_map(|p| p.child("a:ln"))
-            .find_map(|ln| {
-                let ph = style_ref("a:lnRef").and_then(|r| cc.color_in(r, None));
-                cc.line(ln, ph)
-            })
-            .or_else(|| style_ln().and_then(|(s, r)| cc.line(s, cc.color_in(r, None))))
-            .flatten();
-        // 太さも色と別に継承する（色だけの `a:ln` は様式の太さ）
-        let width = sp_prs
-            .iter()
-            .filter_map(|p| p.child("a:ln"))
-            .find_map(|ln| ln.attr_i64("w"))
-            .or_else(|| style_ln()?.0.attr_i64("w"));
-        if let (Some(line), Some(w)) = (&mut geometry.line, width) {
-            line.width = Emu(w);
-        }
-        // 線種は色と別に継承する（`a:ln` に線種だけがある場合もある）
-        let dash = sp_prs
-            .iter()
-            .filter_map(|p| p.child("a:ln"))
-            .find_map(color::dash_of);
-        if let (Some(line), Some(dash)) = (&mut geometry.line, dash) {
-            line.dash = dash;
-        }
+        geometry.line = outline(&cc, &sp_prs, style);
         geometry.shadow = self.shadow(&cc, &sp_prs, style);
         geometry.arrows = ["a:headEnd", "a:tailEnd"].map(|name| {
             sp_prs
@@ -2934,6 +2909,43 @@ fn tint_linear(c: Color, t: f32) -> Color {
         b: f(c.b),
         ..c
     }
+}
+
+/// 図形・画像の線。`sp_prs` は近い順の `p:spPr`、無ければ様式（`p:style/a:lnRef`）。
+fn outline(cc: &ColorCtx<'_>, sp_prs: &[&Element], style: Option<&Element>) -> Option<Line> {
+    let style_ref = |n: &str| style.and_then(|s| s.child(n));
+    let style_ln = || {
+        let r = style_ref("a:lnRef")?;
+        let s = cc.theme.format_style("a:lnStyleLst", r.attr_i64("idx")?)?;
+        Some((s, r))
+    };
+    let mut line = sp_prs
+        .iter()
+        .filter_map(|p| p.child("a:ln"))
+        .find_map(|ln| {
+            let ph = style_ref("a:lnRef").and_then(|r| cc.color_in(r, None));
+            cc.line(ln, ph)
+        })
+        .or_else(|| style_ln().and_then(|(s, r)| cc.line(s, cc.color_in(r, None))))
+        .flatten();
+    // 太さも色と別に継承する（色だけの `a:ln` は様式の太さ）
+    let width = sp_prs
+        .iter()
+        .filter_map(|p| p.child("a:ln"))
+        .find_map(|ln| ln.attr_i64("w"))
+        .or_else(|| style_ln()?.0.attr_i64("w"));
+    if let (Some(line), Some(w)) = (&mut line, width) {
+        line.width = Emu(w);
+    }
+    // 線種は色と別に継承する（`a:ln` に線種だけがある場合もある）
+    let dash = sp_prs
+        .iter()
+        .filter_map(|p| p.child("a:ln"))
+        .find_map(color::dash_of);
+    if let (Some(line), Some(dash)) = (&mut line, dash) {
+        line.dash = dash;
+    }
+    line
 }
 
 fn arrow_end(e: &Element) -> Option<ArrowEnd> {
