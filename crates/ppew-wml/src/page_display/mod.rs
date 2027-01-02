@@ -778,7 +778,7 @@ fn layout_sections(
             current.push((r.kind.clone(), r.scope.clone(), i));
         }
         let width = geo.width - geo.margins[1] - geo.margins[3];
-        let header_footers = current
+        let header_footers: Vec<HfLayout> = current
             .iter()
             .map(|(kind, scope, i)| HfLayout {
                 kind: kind.clone(),
@@ -815,12 +815,20 @@ fn layout_sections(
             })
             .collect();
         let distance = |v: Option<u32>| v.map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0);
+        let (header_distance, footer_distance) = (
+            distance(section.and_then(|s| s.header_distance)),
+            distance(section.and_then(|s| s.footer_distance)),
+        );
+        let mut geo = geo;
+        if !fonts.vertical {
+            clear_header_footer(&mut geo, &header_footers, header_distance, footer_distance);
+        }
         let continues = section.is_some_and(|s| s.break_kind == SectionBreak::Continuous)
             && out.last().is_some_and(|p| p.geo == geo);
         out.push(SectionLayout {
             title_pg: section.is_some_and(|s| s.title_pg),
-            header_distance: distance(section.and_then(|s| s.header_distance)),
-            footer_distance: distance(section.and_then(|s| s.footer_distance)),
+            header_distance,
+            footer_distance,
             header_footers,
             continues,
             page_start: section.and_then(|s| s.page_start),
@@ -834,6 +842,30 @@ fn layout_sections(
         });
     }
     out
+}
+
+/// 背の高いヘッダー・フッターは、Word と同じく本文を押し下げる（上げる）。
+/// shortcut: 先頭ページ別・偶数ページ別があれば一番高い物に合わせる。余白は紙の4割まで。
+fn clear_header_footer(geo: &mut PageGeometry, hf: &[HfLayout], header: f32, footer: f32) {
+    let limit = geo.height * 0.4;
+    for (kind, side, from_edge) in [
+        (HeaderFooterKind::Header, 0, header),
+        (HeaderFooterKind::Footer, 2, footer),
+    ] {
+        let tallest = hf
+            .iter()
+            .filter(|h| h.kind == kind)
+            .map(|h| {
+                h.paras
+                    .iter()
+                    .map(|p| p.glyphs.para.heights.iter().sum::<f32>() + p.figures_height)
+                    .sum::<f32>()
+            })
+            .fold(0.0, f32::max);
+        if tallest > 0.0 {
+            geo.margins[side] = geo.margins[side].max((from_edge + tallest).min(limit));
+        }
+    }
 }
 
 /// ヘッダーフッターの表示する段落（`sdt` の中は、その `sdt` が残っている所に出す）。
