@@ -2,10 +2,11 @@
 //! 文書の変更はすべて ppew-wml の `Editor` の操作で行い、ここは「どこに何をするか」だけを決める。
 //! 編集の行き先（本文か、表のセルの中か）は `TextInput::cell` だけが決める。位置（`Pos`）は行き先の中の位置で、
 //! 選択への操作は `edit_selection`、文書全体の操作は `edit_document`、本文でだけできる操作は `edit_body` を通す。
-//! shortcut: 位置は文字（char）単位（結合文字の途中にも止まる）、↑↓は行ではなく段落単位
+//! shortcut: 位置は文字（char）単位（カーソルは見た目の1文字の境目にだけ止まる）、↑↓は行ではなく段落単位
 //! （行の位置は描画側の配置が要るため。クリックでの位置決めと合わせて WR-M3 の後続で）。
 
 use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
 
 use ppew_core::clip_table::ClipTable;
 use ppew_core::links::Copied;
@@ -898,6 +899,32 @@ impl TextInput {
         }
     }
 
+    /// 段落の中でカーソルが止まれる位置（見た目の1文字の境目。異体字や肌色つきの絵文字は割らない）。
+    fn stops(&self, block: usize) -> impl Iterator<Item = usize> {
+        let text: String = self.para_chars(block).into_iter().collect();
+        let ends: Vec<usize> = text
+            .graphemes(true)
+            .scan(0, |n, g| {
+                *n += g.chars().count();
+                Some(*n)
+            })
+            .collect();
+        std::iter::once(0).chain(ends)
+    }
+
+    /// `offset` が文字の途中なら、その文字の頭へ。
+    fn snap(&self, block: usize, offset: usize) -> usize {
+        self.stops(block).take_while(|&i| i <= offset).last().unwrap_or(0)
+    }
+
+    /// `offset` の隣の境目。
+    fn step(&self, block: usize, offset: usize, forward: bool) -> usize {
+        match forward {
+            true => self.stops(block).find(|&i| i > offset).unwrap_or(offset),
+            false => self.stops(block).take_while(|&i| i < offset).last().unwrap_or(0),
+        }
+    }
+
     /// 単語ひとつ分の移動先。段落の端では隣の段落へ。
     fn word_pos(&self, from: Pos, forward: bool) -> Pos {
         let c = self.para_chars(from.block);
@@ -933,7 +960,12 @@ impl TextInput {
                 }
             }
         }
-        Pos { offset: i, ..from }
+        // 異体字などの途中は、進む向きの境目へ。
+        let mut to = self.snap(from.block, i);
+        if forward && to < i {
+            to = self.step(from.block, i, true);
+        }
+        Pos { offset: to, ..from }
     }
 
     /// Ctrl（Mac は Option）＋左右。
@@ -1008,7 +1040,7 @@ impl TextInput {
             Key::Left if !shift && self.has_selection() => self.selection().0,
             Key::Right if !shift && self.has_selection() => self.selection().1,
             Key::Left if h.offset > 0 => Pos {
-                offset: h.offset - 1,
+                offset: self.step(h.block, h.offset, false),
                 ..h
             },
             Key::Left => self.prev_para(h.block).map_or(h, |b| Pos {
@@ -1016,7 +1048,7 @@ impl TextInput {
                 offset: self.len(b),
             }),
             Key::Right if h.offset < self.len(h.block) => Pos {
-                offset: h.offset + 1,
+                offset: self.step(h.block, h.offset, true),
                 ..h
             },
             Key::Right => self.next_para(h.block).map_or(h, |b| Pos {
@@ -1027,7 +1059,7 @@ impl TextInput {
                 .prev_para(h.block)
                 .map_or(Pos { offset: 0, ..h }, |b| Pos {
                     block: b,
-                    offset: h.offset.min(self.len(b)),
+                    offset: self.snap(b, h.offset.min(self.len(b))),
                 }),
             Key::Down => self.next_para(h.block).map_or(
                 Pos {
@@ -1036,7 +1068,7 @@ impl TextInput {
                 },
                 |b| Pos {
                     block: b,
-                    offset: h.offset.min(self.len(b)),
+                    offset: self.snap(b, h.offset.min(self.len(b))),
                 },
             ),
             Key::Home => Pos { offset: 0, ..h },
@@ -1093,7 +1125,7 @@ impl TextInput {
             Key::Enter => self.split(),
             Key::Backspace if h.offset > 0 => {
                 let from = Pos {
-                    offset: h.offset - 1,
+                    offset: self.step(h.block, h.offset, false),
                     ..h
                 };
                 if self.do_edit(Edit::DeleteRange { from, to: h }) {
@@ -1114,7 +1146,7 @@ impl TextInput {
             }
             Key::Delete if h.offset < self.len(h.block) => {
                 let to = Pos {
-                    offset: h.offset + 1,
+                    offset: self.step(h.block, h.offset, true),
                     ..h
                 };
                 self.do_edit(Edit::DeleteRange { from: h, to });
@@ -1458,7 +1490,7 @@ impl TextInput {
                 Some(f) if !self.is_para(block) => f,
                 _ => Pos {
                     block,
-                    offset: p.offset.min(self.len(block)),
+                    offset: self.snap(block, p.offset.min(self.len(block))),
                 },
             }
         };
@@ -2689,6 +2721,24 @@ mod tests {
         assert!(t.is_tracking());
         t.unprotect();
         assert!(t.protection().is_some());
+    }
+
+
+    #[test]
+    fn the_caret_never_stops_inside_a_character() {
+        // 異体字（葛 + U+E0100）と肌色つきの絵文字。
+        let mut t = TextInput::new_blank();
+        t.insert("葛\u{e0100}👍\u{1f3fd}");
+        t.key(Key::Left, false);
+        assert_eq!(t.head().offset, 2);
+        t.click(Pos { block: 0, offset: 1 }, false);
+        assert_eq!(t.head().offset, 0);
+        t.key(Key::Right, false);
+        t.key(Key::Delete, false);
+        assert_eq!(t.blocks().len(), 1);
+        assert_eq!(t.len(0), 2);
+        t.key(Key::Backspace, false);
+        assert_eq!(t.len(0), 0);
     }
 
 }

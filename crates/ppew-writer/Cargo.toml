@@ -19,6 +19,7 @@ ppew-pdfcore = { path = "../ppew-pdfcore" }
 hayro.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 # 本物のクリックとキーを窓に流すテスト用（D-160）。
