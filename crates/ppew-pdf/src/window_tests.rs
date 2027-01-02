@@ -1821,3 +1821,20 @@ fn window_form_multiline_field_follows_the_caret() {
     });
     assert!(s.3 > 0.0, "{s:?}");
 }
+
+#[test]
+fn window_sign_dialog_buttons_are_reachable_in_a_low_window() {
+    let path = desk("sign-low").join("a.pdf");
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let mut win = Win::open(900., 373., move |_, cx| PdfApp::new(Some(path), cx));
+    win.update(|v, window, cx| v.sign_start(window, cx));
+    let middle = gpui::point(gpui::px(450.), gpui::px(186.));
+    win.cx.simulate_event(gpui::ScrollWheelEvent {
+        position: middle,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        ..Default::default()
+    });
+    win.settle();
+    win.press("sign-cancel");
+    assert!(win.read(|v| v.sign.is_none()));
+}
