@@ -160,6 +160,18 @@ impl Viewer {
             "tab" if matches!(line.target, LineTarget::Field { .. }) => {
                 self.commit_field_and_step(false, event.keystroke.modifiers.shift, cx)
             }
+            // 置換の帯では、Tab / Shift+Tab で検索の欄と置換の欄を行き来する。
+            "tab" if matches!(line.target, LineTarget::Find | LineTarget::Replace) => {
+                let to_with = matches!(line.target, LineTarget::Find);
+                if let Some(f) = self.find.as_ref().filter(|f| f.replacing) {
+                    let (target, text) = if to_with {
+                        (LineTarget::Replace, f.with.clone())
+                    } else {
+                        (LineTarget::Find, f.query.clone())
+                    };
+                    self.open_line(target, &text, cx);
+                }
+            }
             "backspace" => {
                 line.input.backspace();
                 self.line_changed(cx);

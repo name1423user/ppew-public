@@ -2404,3 +2404,14 @@ fn shift_click_extends_cells_of_a_table_selected_by_one_click() {
         Some(((0, 0), (1, 1)))
     );
 }
+
+#[test]
+fn tab_moves_from_find_to_the_replace_field() {
+    let mut app = App::new("replace-tab");
+    app.update(|v, _, cx| v.open_find(true, cx));
+    app.typ("abc");
+    app.keys("tab");
+    app.typ("xyz");
+    let fields = app.read(|v| v.find.as_ref().map(|f| (f.query.clone(), f.with.clone())));
+    assert_eq!(fields, Some(("abc".into(), "xyz".into())));
+}
