@@ -1010,3 +1010,8 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 
 - `ppew-core`: `PdfLink`・`PageLinks`・`export_pdf_with_links`（243）、`chart_display_list_with_axis_titles`（198）。`ppew-writer` に workspace 既存の `unicode-segmentation`（228）。`vendor/ironcalc_base` の日付関数は空のセルを 0 とする（195）。
 - 理由: 追加だけで既存の呼び出しを変えない。捨てた案: 既存の関数に引数を足す。
+
+## D-222 残り233件の直し（第2便）の公開型・依存・上限（仮決め・自走、2027-01-03）
+
+- `ppew-core`: `model::Picture` に `shown`・`line`（213・324）、`image` の `gif`・`png` 機能。`ppew-pdfcore`: `SignError::NoGlyph`、`FormInfo::too_big`、`ViewAnnotations` の要素1つ。`ppew-ui`: `LineInput` の `max_chars`・`clipped`。
+- 読み込みの上限: 付箋の文字 64KiB→1MiB、手書きの線 256→4096（点の総数は据え置き）、文字の総量 64MiB を追加（338）。添付のストリームだけ 64MB→256MB（340、展開の累計は同じ）。理由: 普通のファイルが黙って欠ける。捨てた案: 上限を外す。
