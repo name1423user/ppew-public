@@ -568,9 +568,14 @@ fn fill_sized(
                 } else {
                     one.clone()
                 };
-                chars.push_str(&shown);
-                let lines: Vec<(String, bool)> =
-                    shown.split('\n').map(|s| (s.to_string(), false)).collect();
+                // フォントに無い字（異体字など）があっても値は保存し、見た目だけ置き換える。
+                let lines: Vec<(String, bool)> = shown
+                    .split('\n')
+                    .map(|s| (font_embed::drawable(font, s), false))
+                    .collect();
+                for (s, _) in &lines {
+                    chars.push_str(s);
+                }
                 Plan {
                     v: Some(encode_text(&one)),
                     w: (0..n).map(|i| (i, None, Some(lines.clone()))).collect(),

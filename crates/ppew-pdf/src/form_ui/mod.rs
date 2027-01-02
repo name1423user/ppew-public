@@ -31,8 +31,6 @@ pub enum Reject {
     Saving,
     /// 消す記入がない。
     NothingToClear,
-    /// 同梱フォントに無い字（受け付けると以後の保存が失敗する）。
-    NoGlyph,
 }
 
 impl Reject {
@@ -46,9 +44,6 @@ impl Reject {
             Self::WrongKind => "この欄ではその操作はできません",
             Self::Saving => "保存しています…",
             Self::NothingToClear => "消す記入はありません",
-            Self::NoGlyph => {
-                "同梱のフォントに無い字（絵文字など）があるため記入できません。打った字なら消してください"
-            }
         }
     }
 }
@@ -151,14 +146,12 @@ pub fn check_text(text: &str, max_len: Option<usize>) -> Result<(), Reject> {
     if text.chars().count() > cap || text.len() > ppew_pdfcore::form::MAX_VALUE_BYTES {
         return Err(Reject::TooLong);
     }
-    check_glyphs(text)
+    Ok(())
 }
 
-fn check_glyphs(text: &str) -> Result<(), Reject> {
-    match ppew_pdfcore::save::missing_glyph(text) {
-        Some(_) => Err(Reject::NoGlyph),
-        None => Ok(()),
-    }
+/// 保存の見た目で置き換わる字があるか。
+fn substituted(text: &str) -> bool {
+    ppew_pdfcore::save::missing_glyph(text).is_some()
 }
 
 /// 選択欄の値。選択肢の値（export）にあるものだけ通す。空は選びなおし（なし）。
@@ -471,15 +464,19 @@ impl FormState {
         true
     }
 
-    /// 選択欄の見た目で置き換わる字があるときの知らせ。保存で描くのは、コンボは選んだ表示名、一覧は全部の表示名。
-    pub fn choice_note(&self, idx: usize) -> Option<&'static str> {
+    /// 見た目で置き換わる字があるときの知らせ。保存で描くのは、文字欄は値、コンボは選んだ表示名、一覧は全部の表示名。
+    pub fn glyph_note(&self, idx: usize) -> Option<&'static str> {
         let f = self.info.fields.get(idx)?;
         let value = self.value(idx);
-        (f.kind == FieldKind::Choice
-            && f.options
+        match f.kind {
+            FieldKind::Text => substituted(value),
+            FieldKind::Choice => f
+                .options
                 .iter()
                 .filter(|o| !f.combo || o.export == value)
-                .any(|o| check_glyphs(&o.label).is_err()))
+                .any(|o| substituted(&o.label)),
+            _ => false,
+        }
         .then_some(NOTE_SUBSTITUTED)
     }
 

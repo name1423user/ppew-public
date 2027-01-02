@@ -859,3 +859,17 @@ fn same_named_field_of_another_kind_is_read_only() {
     let d = open_lopdf(&out, "", &Limits::default()).unwrap();
     assert!(!d.get_dictionary((5, 0)).unwrap().has(b"V"));
 }
+
+#[test]
+fn fill_text_with_a_variation_selector_saves_the_value() {
+    let v = "\u{845B}\u{E0100}";
+    let d = fill("/FT /Tx /Rect [0 0 100 20]", v);
+    let raw = d
+        .get_dictionary((4, 0))
+        .unwrap()
+        .get(b"V")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(raw, [0xFE, 0xFF, 0x84, 0x5B, 0xDB, 0x40, 0xDD, 0x00]);
+}

@@ -390,7 +390,7 @@ fn form_ui_clear_takes_more_fields_than_the_history_holds() {
 }
 
 #[test]
-fn form_ui_a_glyph_the_font_lacks_is_refused_when_confirmed() {
+fn form_ui_a_glyph_the_font_lacks_is_accepted_with_a_note() {
     let opt = |e: &str| ChoiceOption {
         export: e.into(),
         label: e.into(),
@@ -401,14 +401,17 @@ fn form_ui_a_glyph_the_font_lacks_is_refused_when_confirmed() {
     let mut combo = list.clone();
     combo.combo = true;
     let mut s = state(vec![field("t", FieldKind::Text, 0, [0.0; 4]), list, combo]);
-    assert!(s.set_text(0, EDIT, "a\u{1F600}").is_err());
+    // 異体字（葛 + U+E0100）も絵文字も値はそのまま持ち、見た目の置き換えを知らせる。
+    assert_eq!(s.set_text(0, EDIT, "\u{845B}\u{E0100}\u{1F600}"), Ok(()));
+    assert_eq!(s.value(0), "\u{845B}\u{E0100}\u{1F600}");
+    assert!(s.glyph_note(0).is_some());
     // 選択欄は値を保存し、見た目の置き換えを知らせる。一覧の欄は全部の選択肢を描く。
     assert_eq!(s.pick_choice(1, "a", EDIT), Ok(()));
-    assert!(s.choice_note(1).is_some());
+    assert!(s.glyph_note(1).is_some());
     assert_eq!(s.pick_choice(2, "a", EDIT), Ok(()));
-    assert!(s.choice_note(2).is_none());
+    assert!(s.glyph_note(2).is_none());
     assert_eq!(s.pick_choice(2, "\u{1F600}", EDIT), Ok(()));
-    assert!(s.choice_note(2).is_some());
+    assert!(s.glyph_note(2).is_some());
     assert_eq!(s.set_text(0, EDIT, "あ\nい"), Ok(()));
 }
 
