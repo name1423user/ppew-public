@@ -175,6 +175,18 @@ impl Viewer {
             self.notify(why, false, cx);
             return;
         }
+        // 選んだ文字に効くもの以外は、文字の編集を抜けてから。
+        let on_text = matches!(
+            cmd,
+            Command::Text(_)
+                | Command::Quick(Quick::Size(_) | Quick::Color(_))
+                | Command::Copy
+                | Command::Cut
+                | Command::Paste
+        );
+        if self.editing() && !on_text {
+            self.exit_text(cx);
+        }
         match cmd {
             Command::Quick(q) => self.run_quick(q, window, cx),
             Command::About => ppew_ui::about::open(&cp::ABOUT, cx),

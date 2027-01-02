@@ -557,6 +557,18 @@ fn palette_runs_a_command_while_text_is_being_edited() {
     assert_eq!(app.shapes(), before + 1);
 }
 
+#[test]
+fn palette_bold_applies_to_the_selected_characters_only() {
+    let mut app = App::new("palette-bold");
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    app.keys("end shift-left secondary-k");
+    app.typ("太字");
+    app.keys("enter");
+    let bold: Vec<bool> = app.runs().iter().map(|r| r.props.bold).collect();
+    assert!(bold.contains(&true) && bold.contains(&false), "{bold:?}");
+}
+
 /// ⌘K の行き先は、選んでいる間だけそのスライドを見せ、Esc で戻る。Enter で決まる（UX-04）。
 #[test]
 fn palette_previews_a_slide_and_escape_returns() {

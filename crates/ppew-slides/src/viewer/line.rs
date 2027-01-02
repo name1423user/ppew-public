@@ -64,8 +64,8 @@ pub(super) struct Line {
 impl Viewer {
     /// 入力欄を開く（文字の編集中なら抜ける）。
     pub(super) fn open_line(&mut self, target: LineTarget, text: &str, cx: &mut Context<Self>) {
-        // 大きさの欄は、選んだ文字に当てるので編集を抜けない。
-        if self.editing() && !matches!(target, LineTarget::Size { .. }) {
+        // 大きさの欄とコマンド検索は、選んだ文字に当てるので編集を抜けない。
+        if self.editing() && !matches!(target, LineTarget::Size { .. } | LineTarget::Palette(_)) {
             self.exit_text(cx);
         }
         // 別の欄に移るときは、打ちかけの数値を当ててから。
