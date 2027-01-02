@@ -344,14 +344,23 @@ impl PdfApp {
             .min_h_0()
             .overflow_y_scroll()
             .child(body.flex_none());
-        if kind == Kind::Annotation || self.tool_tab == ToolTab::Annot {
-            top = top.child(self.annot_list(cx).flex_none());
-        }
         let (done, all) = self.form.progress();
         if all > 0 && (kind == Kind::Field || self.tool_tab == screen::ToolTab::Form) {
             top = top.child(progress_section(done, all).flex_none());
         }
-        let panel = panel.child(top);
+        // 注釈の一覧は下の決まった場所に置く。上の設定の高さが変わっても、押した行が動かない。
+        let panel = if kind == Kind::Annotation || self.tool_tab == ToolTab::Annot {
+            panel.child(top.h(relative(0.5)).flex_none()).child(
+                div()
+                    .id("panel-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.annot_list(cx)),
+            )
+        } else {
+            panel.child(top)
+        };
         if self.signatures.is_empty() {
             return panel;
         }

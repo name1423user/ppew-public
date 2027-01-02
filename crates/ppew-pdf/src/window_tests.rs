@@ -1884,3 +1884,29 @@ fn window_search_list_follows_the_current_hit() {
         "{row:?} {top:?}"
     );
 }
+
+#[test]
+fn window_annotation_list_rows_stay_put_when_pressed() {
+    let (mut win, _dir) = opened("annot-still");
+    win.press("toggle-right");
+    let area = win.read(|v| v.canvas_bounds.get()).unwrap();
+    let at =
+        |dx: f32, y: f32| gpui::point(area.center().x + gpui::px(dx), area.origin.y + gpui::px(y));
+    for dx in [-18., 2.] {
+        if win.read(|v| v.annot.tool != Some(Tool::Square)) {
+            win.press(&format!("annot-tool-{}", Tool::Square as usize));
+        }
+        win.drag(at(dx, 17.), at(dx + 12., 27.));
+    }
+    win.press("tool-select");
+    assert_eq!(win.read(|v| v.annot.model.annotations.len()), 2);
+    win.update(|v, _, cx| {
+        v.annot.selected = None;
+        cx.notify();
+    });
+    win.settle();
+    let before = win.find("ann-row-1").unwrap();
+    win.press("ann-row-1");
+    assert_eq!(win.read(|v| v.annot.selected), Some(1));
+    assert_eq!(win.find("ann-row-1").unwrap(), before);
+}
