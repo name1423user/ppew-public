@@ -205,6 +205,7 @@ impl SheetsApp {
             .gap_1()
             .p_3()
             .overflow_y_scroll()
+            .track_scroll(&self.panel_scroll)
             .bg(theme::PANEL)
             .border_l_1()
             .border_color(theme::BORDER)

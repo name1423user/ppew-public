@@ -516,6 +516,35 @@ fn zoom_keeps_clicks_and_column_drags_on_the_drawn_cells() {
     assert_eq!(w.read(|v| v.zoom), 1.0);
 }
 
+/// 右の欄を下へ送ったまま▼を押すと、欄が上へ戻って条件の欄が見える（50）。
+#[gpui::test]
+fn filter_button_scrolls_the_panel_back_to_the_condition() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        let cells = (1..=30)
+            .flat_map(|r| (1..=2).map(move |c| (r, c, format!("v{r}{c}"))))
+            .collect();
+        fill(b, cells);
+        assert!(b.toggle_filter());
+    });
+    let press = |w: &mut Win<SheetsApp>, col: usize| {
+        // 見出しの行（1行目）の右下の▼。
+        let x = HDR_W + 64.0 * (col + 1) as f32 - 5.0;
+        let y = TITLE_H + TOOLBAR_H + FORMULA_H + HDR_H + ROW_H - 5.0;
+        w.press_at(point(px(x), px(y)));
+    };
+    press(&mut w, 0);
+    assert!(book(&w, |b| b.filter.is_some()));
+    w.update(|v, _, cx| {
+        v.panel_scroll.set_offset(point(px(0.), px(-200.)));
+        cx.notify();
+    });
+    assert!(w.read(|v| v.panel_scroll.offset().y) < px(0.));
+    press(&mut w, 1);
+    assert_eq!(book(&w, |b| b.filter.as_ref().map(|f| f.col)), Some(2));
+    assert_eq!(w.read(|v| v.panel_scroll.offset().y), px(0.));
+}
+
 /// グラフを画面で引いた距離は、倍率で割った距離だけ表の上を動く。
 #[test]
 fn zoom_scales_chart_moves() {

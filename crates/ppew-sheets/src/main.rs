@@ -180,6 +180,8 @@ struct SheetsApp {
     close_ask: Option<String>,
     /// 入力規則のプルダウンの送り（↑↓ で選んだ行を見せる）。
     list_scroll: gpui::ScrollHandle,
+    /// 右の欄の送り（▼で条件の欄を開いたら上へ戻す）。
+    panel_scroll: gpui::ScrollHandle,
     /// シートタブの横の送りと、そこへ送ったときの表示中のシート。
     tab_scroll: gpui::ScrollHandle,
     tab_shown: Cell<usize>,
@@ -229,6 +231,7 @@ impl SheetsApp {
             zoom: 1.0,
             primary_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             list_scroll: gpui::ScrollHandle::new(),
+            panel_scroll: gpui::ScrollHandle::new(),
             tab_scroll: gpui::ScrollHandle::new(),
             tab_shown: Cell::new(usize::MAX),
             menu: None,
@@ -1099,6 +1102,8 @@ impl SheetsApp {
         if let Some(col) = b.hit_filter_button(x, y) {
             if b.open_filter(col) {
                 self.panel.reveal(width);
+                // 条件の欄は右の欄の上に出る。下へ送ったままだと見えない。
+                self.panel_scroll.set_offset(point(px(0.), px(0.)));
             }
             cx.notify();
             return;
