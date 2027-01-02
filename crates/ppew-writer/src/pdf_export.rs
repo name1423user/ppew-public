@@ -4,8 +4,11 @@
 use ppew_ui::files::Existing;
 use std::path::Path;
 
-use ppew_core::pdf::{OutlineEntry, export_pdf_with_outline};
-use ppew_wml::model::Document;
+use ppew_core::pdf::{OutlineEntry, PageLinks, PdfLink, export_pdf_with_links};
+use ppew_wml::cell_edit::{CellAt, cell_range};
+use ppew_wml::edit::Pos;
+use ppew_wml::model::{Block, Document, Run};
+use ppew_wml::pagination::CaretMap;
 use ppew_wml::revisions::RevisionView;
 
 use crate::outline::headings;
@@ -41,7 +44,9 @@ pub fn export(
     let lists: Vec<_> = (0..view.page_count())
         .filter_map(|i| view.page(i))
         .collect();
-    // shortcut: 行き先は見出しのあるページの上端（段落の行の位置までは使わない）。
+    let map = view.caret_map(doc);
+    let links = links(doc, view, &map);
+    // shortcut: しおりの行き先は見出しのあるページの上端（段落の行の位置までは使わない）。
     let outline: Vec<OutlineEntry> = headings(doc)
         .into_iter()
         .filter_map(|h| {
@@ -53,8 +58,87 @@ pub fn export(
             })
         })
         .collect();
-    export_pdf_with_outline(&lists, &outline, path, existing)
+    export_pdf_with_links(&lists, &outline, &links, path, existing)
         .map_err(|e| format!("{MSG_FAILED}（{e}）"))
+}
+
+/// 段落のリンクの範囲（文字の位置）と URL。
+fn url_spans(runs: &[Run]) -> impl Iterator<Item = (usize, usize, &str)> {
+    let mut at = 0;
+    runs.iter().filter_map(move |r| {
+        let start = at;
+        at += r.text.chars().count();
+        let md = r.md_link.as_ref().filter(|l| !l.image).map(|l| &l.url);
+        let url = md.or(r.link.as_ref().and_then(|l| l.url.as_ref()))?;
+        (start < at).then_some((start, at, url.as_str()))
+    })
+}
+
+fn add(out: &mut [PageLinks], map: &CaretMap, from: Pos, to: Pos, link: &PdfLink) {
+    for (page, rect) in map.selection_rects(from, to) {
+        if let Some(p) = out.get_mut(page) {
+            p.push((rect, link.clone()));
+        }
+    }
+}
+
+/// ページごとの押せる所: 本文と表のリンク、目次の行。
+/// shortcut: コンテンツコントロールの中（Word の自動目次）と、ヘッダー・脚注のリンクは付けない。
+fn links(doc: &Document, view: &PageView, map: &CaretMap) -> Vec<PageLinks> {
+    let mut out = vec![PageLinks::new(); view.page_count()];
+    let span =
+        |block: usize, a: usize, b: usize| (Pos { block, offset: a }, Pos { block, offset: b });
+    for (i, b) in doc.body.iter().enumerate() {
+        match b {
+            Block::Paragraph(p) => {
+                for (a, b, url) in url_spans(&p.runs) {
+                    let (from, to) = span(i, a, b);
+                    add(&mut out, map, from, to, &PdfLink::Url(url.into()));
+                }
+            }
+            Block::Table(t) => {
+                for (row, r) in t.rows.iter().enumerate() {
+                    for (cell, blocks) in r.cells.iter().enumerate() {
+                        let linked = blocks.iter().any(|b| {
+                            matches!(b, Block::Paragraph(p) if url_spans(&p.runs).next().is_some())
+                        });
+                        let at = CellAt {
+                            block: i,
+                            row,
+                            cell,
+                        };
+                        let Some(map) = linked.then(|| view.cell_map(doc, at)).flatten() else {
+                            continue;
+                        };
+                        let first = cell_range(blocks).0.block;
+                        for (k, b) in blocks.iter().enumerate().skip(first) {
+                            let Block::Paragraph(p) = b else { continue };
+                            for (a, b, url) in url_spans(&p.runs) {
+                                let (from, to) = span(k, a, b);
+                                add(&mut out, &map, from, to, &PdfLink::Url(url.into()));
+                            }
+                        }
+                    }
+                }
+            }
+            Block::Other(_) => {}
+        }
+    }
+    for (line, head) in ppew_wml::toc::toc_targets(doc) {
+        let (Some(Block::Paragraph(p)), Some((page, at))) = (
+            doc.body.get(line),
+            map.caret(Pos {
+                block: head,
+                offset: 0,
+            }),
+        ) else {
+            continue;
+        };
+        let len = p.runs.iter().map(|r| r.text.chars().count()).sum();
+        let (from, to) = span(line, 0, len);
+        add(&mut out, map, from, to, &PdfLink::Page(page, at.y));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -131,5 +215,43 @@ mod tests {
         export(&doc, &view, &out, Existing::Own).expect("export");
         let bytes = std::fs::read(&out).expect("read");
         assert!(bytes.windows(9).any(|w| w == b"/Outlines"));
+    }
+
+    #[test]
+    fn links_and_toc_lines_can_be_clicked() {
+        use ppew_wml::model::{Hyperlink, Paragraph};
+        let para = |style: Option<&str>, text: &str, link: Option<&str>| {
+            Block::Paragraph(Paragraph {
+                style_id: style.map(Into::into),
+                runs: vec![Run {
+                    text: text.into(),
+                    link: link.map(|u| Hyperlink {
+                        url: Some(u.into()),
+                        rel_id: None,
+                        style: None,
+                    }),
+                    ..Default::default()
+                }]
+                .into(),
+                ..Default::default()
+            })
+        };
+        let mut doc = Document::new_blank();
+        doc.body = vec![
+            para(Some("TOC1"), "第一章\t1", None),
+            para(Some("Heading1"), "第一章", None),
+            para(None, "例", Some("https://example.com/")),
+        ];
+        let view = PageView::new(&doc, ppew_wml::revisions::RevisionView::AllMarkup);
+        let got = links(&doc, &view, &view.caret_map(&doc));
+        let to: Vec<_> = got[0].iter().map(|l| &l.1).collect();
+        assert!(matches!(to[0], PdfLink::Url(u) if u == "https://example.com/"));
+        assert!(matches!(to[1], PdfLink::Page(0, _)));
+        let d = std::env::temp_dir().join(format!("ppew-writer-pdf-ln-{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("dir");
+        let out = d.join("a.pdf");
+        export(&doc, &view, &out, Existing::Own).expect("export");
+        let bytes = std::fs::read(&out).expect("read");
+        assert!(bytes.windows(5).any(|w| w == b"/Link"));
     }
 }
