@@ -1177,3 +1177,22 @@ fn annotations_freetext_stays_on_the_page() {
     assert!(r[1].abs() < 0.01, "{r:?}");
     assert!(r[3] - r[1] > 14.0 * 10.0, "{r:?}");
 }
+
+/// 紙の幅より長い1行は折り返して、枠を紙の中に収める（`/Contents` は打ったまま）。
+#[test]
+fn annotations_freetext_long_line_wraps_at_the_page_width() {
+    let l = Limits::default();
+    let long = "word ".repeat(60);
+    let mut a = freetext(&long);
+    a.rect = [72.0, 700.0, 172.0, 720.0];
+    let saved = append_freetext(&fx::text_en(), &a, FONT, "NotoSansJP-Regular", 14.0, &l).unwrap();
+    let d = open_lopdf(&saved, "", &l).unwrap();
+    let an = last_annot(&d);
+    let (_, content) = ap_content(&d, &an);
+    assert!(content.matches(" Tm ").count() > 1);
+    let r = nums(an.get(b"Rect").unwrap());
+    assert!(r[0] >= 0.0 && r[2] <= 612.0, "{r:?}");
+    assert!(r[3] - r[1] > 14.0 * 2.0, "{r:?}");
+    let read = ppew_pdfcore::save::load_annotations(&saved, &l).unwrap();
+    assert_eq!(read.last().unwrap().value.contents, long);
+}

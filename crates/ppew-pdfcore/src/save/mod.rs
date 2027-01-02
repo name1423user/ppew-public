@@ -258,6 +258,7 @@ fn annot_dict(
     spec: &Spec,
     page: lopdf::ObjectId,
     rotate: i64,
+    sheet: Option<[f32; 4]>,
 ) -> Result<(Dictionary, Option<Stream>), SaveError> {
     let finite = a.rect.iter().chain(&a.color).all(|v| v.is_finite());
     if !finite || a.color.iter().any(|c| !(0.0..=1.0).contains(c)) {
@@ -449,14 +450,25 @@ fn annot_dict(
             // 文字の色は /DA に持たせ、/C（枠・背景の色）は置かない。
             d.remove(b"C");
             // 大きい字・行を足した文字が切れないように、枠を広げる。
+            // 紙の幅より長い行は紙の幅で折り返す（/Contents は打ったまま）。
+            let shown = match (font, sheet) {
+                (Some(f), Some([x0, y0, x1, y1])) => {
+                    let max = match rotate.rem_euclid(360) {
+                        90 | 270 => y1 - y0,
+                        _ => x1 - x0,
+                    };
+                    wrap_lines(&a.contents, f, size, max)
+                }
+                _ => a.contents.clone(),
+            };
             let grown = match font {
-                Some(f) => grow_to_text([l, b, r, t], rotate, &a.contents, f, size),
+                Some(f) => grow_to_text([l, b, r, t], rotate, &shown, f, size),
                 None => [l, b, r, t],
             };
             d.set("Rect", reals(&grown));
             let (rect, matrix) = upright(&grown, rotate);
             let st = match font {
-                Some(f) => freetext_appearance(&a.contents, f, size, &rect, &a.color)?,
+                Some(f) => freetext_appearance(&shown, f, size, &rect, &a.color)?,
                 // shortcut: 中身の無い文字注釈は枠だけ。画面に文字の入力欄が付くまでの形。
                 None => {
                     let [x0, y0, x1, y1] = rect;
@@ -1282,7 +1294,7 @@ fn add(
     let rotate = page_rotation(doc, page_id);
     let (mut annot, ap) = match act {
         Act::Remove(..) => (Dictionary::new(), None),
-        _ => annot_dict(a, spec, page_id, rotate)?,
+        _ => annot_dict(a, spec, page_id, rotate, page_box(doc, page_id))?,
     };
     if matches!(spec, Spec::FreeText { .. }) {
         keep_on_page(&mut annot, a.rect, page_box(doc, page_id));
@@ -1382,7 +1394,7 @@ fn add_appearances(
                     let Some(spec) = spec_for(a, style, &rect) else {
                         continue;
                     };
-                    let Ok((_, Some(mut ap))) = annot_dict(a, &spec, page, rotate) else {
+                    let Ok((_, Some(mut ap))) = annot_dict(a, &spec, page, rotate, None) else {
                         continue;
                     };
                     // 閲覧側は BBox を /Rect に引き伸ばすので、両方を同じ枠にする（手書き・線の形が動かない）。

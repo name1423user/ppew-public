@@ -11,7 +11,7 @@ use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream,
 use super::{
     Annotation, AnnotationKind, FONT, FONT_NAME, FREETEXT_SIZE, Geometry, LineEnding,
     MAX_INK_POINTS, MAX_INK_STROKES, MAX_MARKUP_LINES, STAMP_NAMES, SaveError, ShapeStyle, Spec,
-    annot_dict, form, gs_resources, norm, page_rotation, reals, spec_for, text,
+    annot_dict, form, gs_resources, norm, page_box, page_rotation, reals, spec_for, text,
 };
 use crate::font_embed;
 use crate::load::{Limits, guard, open_fields, save_error};
@@ -619,7 +619,7 @@ fn write(
             }
             _ => spec_for(&value, s, &lines).ok_or(SaveError::Unsupported)?,
         };
-        let (made, ap) = annot_dict(&value, &spec, page_id, rotate)?;
+        let (made, ap) = annot_dict(&value, &spec, page_id, rotate, page_box(full, page_id))?;
         for key in [&b"Rect"[..], b"DA", b"DS", OURS.as_bytes()] {
             if let Ok(v) = made.get(key) {
                 d.set(key, v.clone());
