@@ -19,11 +19,11 @@ use lopdf::{Dictionary, IncrementalDocument, Object, Stream, StringFormat, dicti
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::save::SaveError;
 use crate::font_embed::{EmbeddedFont, add_objects, embed_subset, is_selector};
 use crate::load::{
     Limit, Limits, OpenError, PasswordError, guard, open_fields, open_full, open_lopdf,
 };
+use crate::save::SaveError;
 
 /// 署名欄を列挙する（未署名・署名済みの両方。文書の順）。壊れた参照・循環は読み飛ばす。
 /// 欄の数が `limits.max_signatures` を超えたら `TooLarge(Objects)`、名前・入れ子はフォームの上限。

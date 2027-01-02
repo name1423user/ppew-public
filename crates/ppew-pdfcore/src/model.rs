@@ -398,7 +398,10 @@ mod tests {
     fn limits_and_messages_pinned() {
         assert_eq!(MAX_VALUE_LEN, 1_048_576);
         assert!(check_len(&"a".repeat(MAX_VALUE_LEN)).is_ok());
-        assert_eq!(check_len(&"a".repeat(MAX_VALUE_LEN + 1)), Err(ModelError::TooLong));
+        assert_eq!(
+            check_len(&"a".repeat(MAX_VALUE_LEN + 1)),
+            Err(ModelError::TooLong)
+        );
         assert_eq!(
             ModelError::PageOutOfRange { page: 3, count: 2 }.to_string(),
             "ページ番号 3 は範囲外です（全 2 ページ）"

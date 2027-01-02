@@ -374,9 +374,9 @@ fn ink_of_bare(a: lopdf::Dictionary) -> Vec<(usize, usize)> {
 #[test]
 fn bare_freetext_is_drawn_and_wraps_at_its_box() {
     let ink = ink_of_bare(dictionary! { "Type" => "Annot", "Subtype" => "FreeText",
-        "Rect" => vec![100.into(), 400.into(), 160.into(), 500.into()],
-        "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
-        "Contents" => Object::string_literal("abcdefghij abcdefghij abcdefghij") });
+    "Rect" => vec![100.into(), 400.into(), 160.into(), 500.into()],
+    "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+    "Contents" => Object::string_literal("abcdefghij abcdefghij abcdefghij") });
     assert!(ink.len() > 100, "{}", ink.len());
     assert!(
         ink.iter()
@@ -415,8 +415,8 @@ fn view_says_when_annotations_are_left_unread() {
         let list: Vec<Object> = (0..count)
             .map(|_| {
                 doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text",
-                    "Rect" => n(&[0, 0, 9, 9]) })
-                .into()
+                "Rect" => n(&[0, 0, 9, 9]) })
+                    .into()
             })
             .collect();
         doc.get_dictionary_mut(first).unwrap().set("Annots", list);

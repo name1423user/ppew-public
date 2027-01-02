@@ -17,8 +17,8 @@ use ppew_ui::theme;
 
 use super::{
     BUSY_TEXT, DONE_TEXT, EXTRACTED_TEXT, ITEMS, Item, NO_PATH_TEXT, Op, SAVE_FIRST_TEXT,
-    SIGNED_DETAIL, build_with, columns, commit, confirm_text, drop_at, extract_name, read_pdf, select,
-    step, targets, thumbs, write_new,
+    SIGNED_DETAIL, build_with, columns, commit, confirm_text, drop_at, extract_name, read_pdf,
+    select, step, targets, thumbs, write_new,
 };
 use crate::screen::ToolTab;
 use crate::{

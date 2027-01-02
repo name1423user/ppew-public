@@ -3,9 +3,8 @@
 
 use ppew_pdfcore::load::{Limit, Limits, OpenError};
 use ppew_pdfcore::sign::{
-    CertDay, SignTime, SignatureFieldInfo, SignatureInfo, SignatureStatus, SignerCert,
-    SignError, appended_after_signatures, appended_after_signatures_with_password,
-    list_signature_fields,
+    CertDay, SignError, SignTime, SignatureFieldInfo, SignatureInfo, SignatureStatus, SignerCert,
+    appended_after_signatures, appended_after_signatures_with_password, list_signature_fields,
     list_signature_fields_with_password, verify_signatures, verify_signatures_with_password,
 };
 use zeroize::Zeroizing;
@@ -300,11 +299,7 @@ pub fn check_and_fields(
         Ok(s) => s,
         Err(e) => return (Report::note(why(&e)), fields),
     };
-    let report = report(
-        Some(&signatures),
-        appended.as_deref(),
-        fields.as_deref(),
-    );
+    let report = report(Some(&signatures), appended.as_deref(), fields.as_deref());
     (report, fields)
 }
 
@@ -452,7 +447,10 @@ mod tests {
     #[test]
     fn too_many_signatures_says_there_are_signatures() {
         assert_eq!(why(&SignError::TooLarge(Limit::Objects)), TOO_MANY);
-        assert_eq!(why(&SignError::Open(OpenError::TooLarge(Limit::Values))), TOO_BIG);
+        assert_eq!(
+            why(&SignError::Open(OpenError::TooLarge(Limit::Values))),
+            TOO_BIG
+        );
         assert!(is_signed(&Report::note(TOO_MANY)));
         assert!(!is_signed(&Report::note(TOO_BIG)));
     }

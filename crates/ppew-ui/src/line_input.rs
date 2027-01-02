@@ -308,8 +308,8 @@ impl LineInput {
             .filter(|&c| !c.is_control() || (newline && c == '\n'))
             .collect();
         if let Some(max) = self.max_chars {
-            let mut room =
-                max.saturating_sub(self.text.chars().count() - self.text[r.clone()].chars().count());
+            let mut room = max
+                .saturating_sub(self.text.chars().count() - self.text[r.clone()].chars().count());
             let fit = text
                 .graphemes(true)
                 .take_while(|g| {

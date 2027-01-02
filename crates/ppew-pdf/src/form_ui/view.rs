@@ -70,8 +70,7 @@ impl PdfApp {
                     app.annot.model.fields = app.form.model_fields();
                 }
                 app.form.too_large = annots || fields;
-                app.form.annots_cut =
-                    matches!(&app.state, State::Ready(v) if v.doc.annots_cut);
+                app.form.annots_cut = matches!(&app.state, State::Ready(v) if v.doc.annots_cut);
                 cx.notify();
             });
         })
