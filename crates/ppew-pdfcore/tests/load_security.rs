@@ -1853,3 +1853,34 @@ fn shared_page_is_shown_twice_and_edits_hit_the_right_page() {
         .collect();
     assert_eq!(annotated, [false, false, false, true]);
 }
+
+#[path = "fixtures.rs"]
+#[allow(dead_code, clippy::disallowed_methods)]
+mod fx;
+
+/// 大きい添付があっても本文は開く（添付は取り出すまで展開しない）。添付でない物は今までどおり断る。
+#[test]
+fn a_big_attachment_does_not_keep_the_document_closed() {
+    use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro, open_lopdf};
+
+    let limits = Limits {
+        max_stream_bytes: 100_000,
+        ..Limits::default()
+    };
+    let with = |kind: &str| {
+        let mut doc = lopdf::Document::load_mem(&fx::text_en()).unwrap();
+        let mut dict = lopdf::Dictionary::new();
+        dict.set("Type", kind);
+        doc.add_object(lopdf::Stream::new(dict, vec![b'a'; 200_000]));
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        data
+    };
+    let ok = with("EmbeddedFile");
+    open_hayro(ok.clone(), "", &limits).map(drop).unwrap();
+    open_lopdf(&ok, "", &limits).map(drop).unwrap();
+    let no = with("Other");
+    let expected = Err(OpenError::TooLarge(Limit::Stream));
+    assert_eq!(open_hayro(no.clone(), "", &limits).map(drop), expected);
+    assert_eq!(open_lopdf(&no, "", &limits).map(drop), expected);
+}
