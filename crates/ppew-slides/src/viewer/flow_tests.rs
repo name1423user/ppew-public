@@ -2383,3 +2383,24 @@ fn buttons_and_fields_are_named_for_screen_readers() {
     a.keys("secondary-f");
     a.spoken().has(Role::TextInput, "検索する文字");
 }
+
+/// 1回押して選んだ表は、Shift+クリックでマスの範囲になる（62）。
+#[test]
+fn shift_click_extends_cells_of_a_table_selected_by_one_click() {
+    let mut app = App::new("cells-shift");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    app.keys("escape escape");
+    let table = app.shapes() - 1;
+    let first = app.inside(table, 0.25, 0.25);
+    let last = app.inside(table, 0.75, 0.75);
+    app.cx.simulate_click(first, Modifiers::default());
+    app.settle();
+    app.cx.simulate_click(last, Modifiers::shift());
+    app.settle();
+    let (selected, cells) = app.doc(|d| (d.selection.shapes.clone(), d.cells));
+    assert_eq!(selected, [table]);
+    assert_eq!(
+        cells.map(|(_, r)| (r.first, r.last)),
+        Some(((0, 0), (1, 1)))
+    );
+}
