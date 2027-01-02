@@ -12,7 +12,7 @@ use gpui::{
 use ppew_ui::theme;
 
 use super::{
-    Built, Dialog, Job, Kind, MERGED_TEXT, SIGNED_DETAIL, SPLIT_TEXT, SplitBy, move_file,
+    Built, Dialog, Job, Kind, MERGED_TEXT, SIGNED_DETAIL, SPLIT_TEXT, SplitBy, move_again,
     page_count, run, write_all, write_merged,
 };
 use crate::page_list::{BUSY_TEXT, SAVE_FIRST_TEXT, SIGNED_TITLE};
@@ -107,6 +107,7 @@ impl PdfApp {
             return;
         };
         f(&mut d.kind);
+        d.repeat = None;
         d.error = None;
         self.field = if d.has_input() {
             Field::Merge
@@ -422,15 +423,29 @@ impl PdfApp {
                         .child(screen::note(pages));
                     for (key, label, down) in [("merge-up", "↑", false), ("merge-down", "↓", true)]
                     {
-                        row = row.child(button::normal((key, i), label, APP).on_click(
-                            cx.listener(move |app, _, _, cx| {
+                        let button = button::normal((key, i), label, APP)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                let prev = app.merge.as_ref().and_then(|d| d.repeat);
+                                let mut next = None;
                                 app.merge_edit(cx, |k| {
                                     if let Kind::Merge { files, .. } = k {
-                                        move_file(files, i, down);
+                                        next = Some(move_again(files, prev, i, down));
                                     }
-                                })
-                            }),
-                        ));
+                                });
+                                if let Some(d) = app.merge.as_mut() {
+                                    d.repeat = next;
+                                }
+                            }))
+                            // ポインタが離れたら、押し続けは終わり。
+                            .on_hover(cx.listener(move |app, over: &bool, _, _| {
+                                if let Some(d) = app.merge.as_mut()
+                                    && !*over
+                                    && d.repeat.is_some_and(|(r, dn, _)| (r, dn) == (i, down))
+                                {
+                                    d.repeat = None;
+                                }
+                            }));
+                        row = row.child(button);
                     }
                     let row = row
                         .debug_selector(|| format!("merge-row-{i}"))

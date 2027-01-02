@@ -1910,3 +1910,27 @@ fn window_annotation_list_rows_stay_put_when_pressed() {
     assert_eq!(win.read(|v| v.annot.selected), Some(1));
     assert_eq!(win.find("ann-row-1").unwrap(), before);
 }
+
+#[test]
+fn window_merge_arrow_pressed_twice_keeps_moving_that_file() {
+    let (mut win, _dir) = opened("merge-twice");
+    win.update(|v, window, cx| v.merge_open(window, cx));
+    let files = |v: &PdfApp| match v.merge.as_ref().map(|d| &d.kind) {
+        Some(crate::merge_dialog::Kind::Merge { files, .. }) => files.clone(),
+        _ => Vec::new(),
+    };
+    win.update(|v, _, cx| {
+        if let Some(d) = v.merge.as_mut()
+            && let crate::merge_dialog::Kind::Merge { files, .. } = &mut d.kind
+        {
+            files.extend([PathBuf::from("/x/b.pdf"), PathBuf::from("/x/c.pdf")]);
+        }
+        cx.notify();
+    });
+    win.settle();
+    let first = win.read(files)[0].clone();
+    let at = win.find("merge-down-0").unwrap().center();
+    win.press_at(at);
+    win.press_at(at);
+    assert_eq!(win.read(files)[2], first);
+}

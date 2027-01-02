@@ -72,6 +72,8 @@ pub struct Dialog {
     pub dir: Option<PathBuf>,
     /// 結合するファイルのページ数（`None` は読めなかった）。
     pub counts: HashMap<PathBuf, Option<usize>>,
+    /// 続けて押している ↑・↓（押した行, 下向き, 動かしたファイルの今の位置）。
+    pub repeat: Option<(usize, bool, usize)>,
     /// 実行中（操作を受け付けない）。
     pub busy: bool,
     pub error: Option<&'static str>,
@@ -102,6 +104,7 @@ impl Dialog {
             kind,
             input: LineInput::default(),
             dir: None,
+            repeat: None,
             counts: HashMap::new(),
             busy: false,
             error: None,
@@ -256,6 +259,26 @@ pub fn parse_ranges(text: &str, last: usize) -> Option<Vec<Range<usize>>> {
 }
 
 /// `i` 番目を1つ前（`down` なら後ろ）へ。
+pub fn move_again(
+    files: &mut [PathBuf],
+    repeat: Option<(usize, bool, usize)>,
+    row: usize,
+    down: bool,
+) -> (usize, bool, usize) {
+    // 同じボタンの押し続けは、入れ替わって来た隣でなく、同じファイルを先へ送る。
+    let from = match repeat {
+        Some((r, d, at)) if r == row && d == down => at,
+        _ => row,
+    };
+    let to = if down {
+        from + 1
+    } else {
+        from.saturating_sub(1)
+    };
+    move_file(files, from, down);
+    (row, down, to.min(files.len().saturating_sub(1)))
+}
+
 pub fn move_file(files: &mut [PathBuf], i: usize, down: bool) {
     let j = if down {
         i.checked_add(1)
