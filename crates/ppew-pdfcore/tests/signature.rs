@@ -1808,3 +1808,31 @@ fn signature_name_with_variation_selector_and_missing_glyph() {
     assert!(sign("\u{845B}\u{E0100}").is_ok());
     assert_eq!(sign("\u{1F600}").unwrap_err(), SignError::NoGlyph);
 }
+
+/// 値の数が多い文書（タグ付きなど）でも、署名の検証と欄の一覧は読める。
+#[test]
+fn verify_reads_signatures_in_a_document_with_many_values() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    // 構造の木（読み捨てられる部品）で値の数を増やす。
+    for _ in 0..200 {
+        doc.add_object(lopdf::dictionary! { "Type" => "StructElem", "S" => "P",
+        "K" => (0..50).map(Object::from).collect::<Vec<_>>() });
+    }
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    let signed = sign_pdf(&data, request(&made, None), &Limits::default()).unwrap();
+    let limits = Limits {
+        max_values: 5_000,
+        ..Limits::default()
+    };
+    assert!(open_lopdf(&signed, "", &limits).is_err());
+    assert_eq!(verify_signatures(&signed, &limits).unwrap().len(), 1);
+    assert_eq!(
+        ppew_pdfcore::sign::list_signature_fields(&signed, &limits)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(appended_after_signatures(&signed, &limits), Ok(vec![false]));
+}

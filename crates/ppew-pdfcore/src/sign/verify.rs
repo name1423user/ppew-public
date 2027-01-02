@@ -26,7 +26,7 @@ use x509_cert::time::Time;
 use std::time::Duration;
 
 use super::{CertDay, SignError, SignTime};
-use crate::load::{Limit, Limits, guard, open_lopdf};
+use crate::load::{Limit, Limits, guard, open_fields};
 
 /// 検証する RSA 公開鍵の法の上限（ビット）。巨大な鍵での時間稼ぎを防ぐ。
 const MAX_RSA_BITS: usize = 8192;
@@ -182,7 +182,7 @@ pub fn appended_after_signatures_with_password(
 ) -> Result<Vec<bool>, SignError> {
     guard(|| {
         Ok((|| {
-            let doc = open_lopdf(data, password, limits)?;
+            let doc = open_fields(data, password, limits)?;
             Ok(collect(&doc, limits)?
                 .iter()
                 .map(|r| {
@@ -212,7 +212,7 @@ fn verify(
     limits: &Limits,
     roots: &[&[u8]],
 ) -> Result<Vec<SignatureInfo>, SignError> {
-    let doc = open_lopdf(data, password, limits)?;
+    let doc = open_fields(data, password, limits)?;
     let raws = collect(&doc, limits)?;
     let roots: Vec<Certificate> = roots
         .iter()

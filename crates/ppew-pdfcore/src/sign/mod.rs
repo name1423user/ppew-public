@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 use crate::save::SaveError;
 use crate::font_embed::{EmbeddedFont, add_objects, embed_subset, is_selector};
 use crate::load::{
-    Limit, Limits, OpenError, PasswordError, guard, open_full, open_lopdf, open_lopdf_with_password,
+    Limit, Limits, OpenError, PasswordError, guard, open_fields, open_full, open_lopdf,
 };
 
 /// 署名欄を列挙する（未署名・署名済みの両方。文書の順）。壊れた参照・循環は読み飛ばす。
@@ -32,7 +32,7 @@ pub fn list_signature_fields(
     limits: &Limits,
 ) -> Result<Vec<SignatureFieldInfo>, OpenError> {
     guard(|| {
-        let doc = open_lopdf(data, "", limits)?;
+        let doc = open_fields(data, "", limits)?;
         signature_fields(&doc, limits)
     })
 }
@@ -45,7 +45,8 @@ pub fn list_signature_fields_with_password(
 ) -> Result<Vec<SignatureFieldInfo>, PasswordError> {
     guard(|| {
         Ok((|| {
-            let doc = open_lopdf_with_password(data, password, limits)?;
+            let doc = open_fields(data, &password, limits)
+                .map_err(|e| crate::load::classify(e, &password))?;
             signature_fields(&doc, limits).map_err(PasswordError::Open)
         })())
     })
