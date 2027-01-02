@@ -1367,12 +1367,11 @@ mod tests {
         assert_eq!(b.filter_text(Field::FilterNum2), None);
         assert!(!b.field_enabled(Field::FilterNum2));
         assert!(b.field_enabled(Field::FilterNum1));
-        // 欄を開いて打って Enter → 欄の状態に入る（まだ当てない）
+        // 欄を開いて打って Enter → 「適用」と同じで絞り込む
         b.open_field(Field::FilterNum1);
         b.type_text(None, "25");
         assert!(b.field_key("enter", false));
-        assert_eq!(b.filter.as_ref().map(|p| p.num_a.as_str()), Some("25"));
-        assert!(b.apply_filter(false));
+        assert!(b.filter.is_none() && b.field.is_none());
         let hidden = |b: &Book, i: usize| b.src().row_axis().size(r + i) == 0.0;
         // 30, 10, 20, 40 のうち 10 と 20 が隠れる
         assert!(!hidden(&b, 1) && hidden(&b, 2) && hidden(&b, 3) && !hidden(&b, 4));
