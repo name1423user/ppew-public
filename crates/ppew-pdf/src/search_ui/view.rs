@@ -43,8 +43,16 @@ impl PdfApp {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(1.));
-        for i in list_window(s.hits.len(), s.current, LIST_ROWS) {
+            .gap(px(1.))
+            .track_scroll(&s.list);
+        let window = list_window(s.hits.len(), s.current, LIST_ROWS);
+        // 当たりが変わったときだけ送る（毎回だと手で送った一覧が戻る）。
+        if s.listed.replace(s.current) != s.current
+            && let Some(c) = s.current
+        {
+            s.list.scroll_to_item(c - window.start);
+        }
+        for i in window {
             let h = &s.hits[i];
             let (before, word, after) = snippet(&h.line, h.start, h.end);
             hits = hits.child(

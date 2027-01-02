@@ -1850,3 +1850,37 @@ fn window_page_tools_wrap_in_a_narrow_window() {
     win.keys("escape");
     win.press("page-merge");
 }
+
+#[test]
+fn window_search_list_follows_the_current_hit() {
+    let (mut win, _dir) = opened("hitlist");
+    win.keys("secondary-f");
+    win.update(|v, _, cx| {
+        v.search.hits = (0..50)
+            .map(|_| ppew_pdfcore::search::SearchHit {
+                page: 0,
+                line: "abc".into(),
+                start: 0,
+                end: 1,
+                x0: 0.,
+                y0: 0.,
+                x1: 1.,
+                y1: 1.,
+            })
+            .collect();
+        v.search.current = Some(0);
+        cx.notify();
+    });
+    win.settle();
+    let top = win.find("hit-row-0").unwrap().origin.y;
+    win.update(|v, _, cx| {
+        v.search.current = Some(40);
+        cx.notify();
+    });
+    win.settle();
+    let row = win.find("hit-row-40").unwrap().origin.y;
+    assert!(
+        row >= top && row < top + gpui::px(240.),
+        "{row:?} {top:?}"
+    );
+}
