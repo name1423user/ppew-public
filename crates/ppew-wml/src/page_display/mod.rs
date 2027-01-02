@@ -19,9 +19,9 @@ use crate::cell_edit::CellAt;
 use crate::fields::{substitute, value_at};
 use crate::model::HIGHLIGHTS;
 use crate::model::{
-    Align, Block as DocBlock, Border, Document, Face, Field, FieldMark, HeaderFooter,
-    HeaderFooterKind, HeaderFooterScope, ParaBorders, ParaProps, Paragraph, Run, Section,
-    SectionBreak, Style, Table, VertAlign, Wrap,
+    Align, Block as DocBlock, Border, CellLook, CellVAlign, Document, Face, Field, FieldMark,
+    HeaderFooter, HeaderFooterKind, HeaderFooterScope, ParaBorders, ParaProps, Paragraph, Run,
+    Section, SectionBreak, Style, Table, VertAlign, Wrap,
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
@@ -159,6 +159,42 @@ impl BodyLayout {
     }
 }
 
+/// 画像1枚。切り抜きがあれば、`origin`・`size` の枠に残す部分だけが入るように広げて切り抜く。
+fn push_image(
+    out: &mut Vec<DisplayItem>,
+    images: &mut Vec<Arc<[u8]>>,
+    data: &Arc<[u8]>,
+    origin: Point,
+    size: Size,
+    crop: [i32; 4],
+) {
+    let [l, t, r, b] = crop.map(|v| v as f32 / 100_000.0);
+    let full = Size {
+        width: size.width / (1.0 - l - r).max(0.001),
+        height: size.height / (1.0 - t - b).max(0.001),
+    };
+    if crop != [0; 4] {
+        out.push(DisplayItem::PushClip(rect(
+            origin.x,
+            origin.y,
+            size.width,
+            size.height,
+        )));
+    }
+    out.push(DisplayItem::Image {
+        image: ImageId(images.len() as u32),
+        origin: Point {
+            x: origin.x - l * full.width,
+            y: origin.y - t * full.height,
+        },
+        size: full,
+    });
+    images.push(data.clone());
+    if crop != [0; 4] {
+        out.push(DisplayItem::Pop);
+    }
+}
+
 /// ブロック `block` の置かれた所を基準に描く画像（pt）。
 struct Picture {
     block: usize,
@@ -167,6 +203,7 @@ struct Picture {
     x: f32,
     y: f32,
     size: Size,
+    crop: [i32; 4],
     /// 本文より後ろに描く（背面・回り込み）。
     behind: bool,
     /// 画面で掴める本文の画像（`Document::body` の番号・ランの番号）。背面の画像は文字を優先して掴まない。
@@ -192,6 +229,7 @@ struct CellGlyphs {
     width: f32,
     row_span: usize,
     fill: Option<Color>,
+    valign: CellVAlign,
     paras: Vec<CellPara>,
 }
 
@@ -231,6 +269,7 @@ struct CellFigure {
     flow: bool,
     behind: bool,
     data: Option<Arc<[u8]>>,
+    crop: [i32; 4],
 }
 
 /// 配置済みのヘッダーまたはフッター（本文の幅で折り返す）。
@@ -594,6 +633,7 @@ fn layout_pass(
                         pictures.push(Picture {
                             block,
                             data,
+                            crop: fig.crop,
                             x,
                             y,
                             size,
@@ -738,7 +778,7 @@ fn layout_sections(
             current.push((r.kind.clone(), r.scope.clone(), i));
         }
         let width = geo.width - geo.margins[1] - geo.margins[3];
-        let header_footers = current
+        let header_footers: Vec<HfLayout> = current
             .iter()
             .map(|(kind, scope, i)| HfLayout {
                 kind: kind.clone(),
@@ -775,12 +815,20 @@ fn layout_sections(
             })
             .collect();
         let distance = |v: Option<u32>| v.map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0);
+        let (header_distance, footer_distance) = (
+            distance(section.and_then(|s| s.header_distance)),
+            distance(section.and_then(|s| s.footer_distance)),
+        );
+        let mut geo = geo;
+        if !fonts.vertical {
+            clear_header_footer(&mut geo, &header_footers, header_distance, footer_distance);
+        }
         let continues = section.is_some_and(|s| s.break_kind == SectionBreak::Continuous)
             && out.last().is_some_and(|p| p.geo == geo);
         out.push(SectionLayout {
             title_pg: section.is_some_and(|s| s.title_pg),
-            header_distance: distance(section.and_then(|s| s.header_distance)),
-            footer_distance: distance(section.and_then(|s| s.footer_distance)),
+            header_distance,
+            footer_distance,
             header_footers,
             continues,
             page_start: section.and_then(|s| s.page_start),
@@ -794,6 +842,30 @@ fn layout_sections(
         });
     }
     out
+}
+
+/// 背の高いヘッダー・フッターは、Word と同じく本文を押し下げる（上げる）。
+/// shortcut: 先頭ページ別・偶数ページ別があれば一番高い物に合わせる。余白は紙の4割まで。
+fn clear_header_footer(geo: &mut PageGeometry, hf: &[HfLayout], header: f32, footer: f32) {
+    let limit = geo.height * 0.4;
+    for (kind, side, from_edge) in [
+        (HeaderFooterKind::Header, 0, header),
+        (HeaderFooterKind::Footer, 2, footer),
+    ] {
+        let tallest = hf
+            .iter()
+            .filter(|h| h.kind == kind)
+            .map(|h| {
+                h.paras
+                    .iter()
+                    .map(|p| p.glyphs.para.heights.iter().sum::<f32>() + p.figures_height)
+                    .sum::<f32>()
+            })
+            .fold(0.0, f32::max);
+        if tallest > 0.0 {
+            geo.margins[side] = geo.margins[side].max((from_edge + tallest).min(limit));
+        }
+    }
 }
 
 /// ヘッダーフッターの表示する段落（`sdt` の中は、その `sdt` が残っている所に出す）。
@@ -971,6 +1043,7 @@ struct Figure {
     offset: Option<(i64, i64)>,
     /// 中身が無い（外部・読めない）図は場所だけ取る。
     data: Option<Arc<[u8]>>,
+    crop: [i32; 4],
 }
 
 impl Figure {
@@ -1022,6 +1095,7 @@ fn stacked_figures(
                 flow,
                 behind: !matches!(fig.wrap, Wrap::InFront) && !flow,
                 data: fig.data,
+                crop: fig.crop,
             }
         })
         .collect();
@@ -1049,6 +1123,7 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
         size: img.size.unwrap_or_default(),
         offset: img.offset,
         data: img.part.as_ref().and_then(|p| doc.media.get(p)).cloned(),
+        crop: img.crop,
     });
     let new = p
         .runs
@@ -1062,6 +1137,7 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
             size: (img.cx, img.cy),
             offset: edit.and_then(|e| e.offset),
             data: Some(Arc::from(img.bytes.as_slice())),
+            crop: [0; 4],
         });
     loaded.chain(new)
 }
@@ -1264,12 +1340,19 @@ fn cell_para(
     view: RevisionView,
     notes: &mut NoteCx,
     table: Option<&Style>,
+    look: Option<&CellLook>,
 ) -> (CellPara, Vec<GlyphLayout>) {
     let (runs, marks) = shown_runs(p, view);
     let st = doc.resolve_style(p.style_id.as_deref());
     let mut fmt = para_fmt_in(doc, p, st.as_ref(), table);
     let size = para_size(doc, st.as_ref());
-    let runs = faced(doc, st.as_ref(), runs);
+    let mut runs = faced(doc, st.as_ref(), runs);
+    if let Some(k) = look.filter(|k| k.bold || k.color.is_some()) {
+        for r in runs.to_mut() {
+            r.bold |= k.bold;
+            r.color = r.color.take().or_else(|| k.color.clone());
+        }
+    }
     let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
     let mut gl = layout_kept(fonts, &runs, size, width, &fmt, None);
     let chars = if p.runs.iter().any(|r| r.note_ref.is_some()) {
@@ -1308,8 +1391,8 @@ fn nested_paras<'a>(t: &'a Table, block: usize, out: &mut Vec<(usize, bool, &'a 
     }
 }
 
-/// 列の幅は編集で決めた値、無ければ等分。行の高さはセルの中身から決める。
-/// 罫線は指定が無ければ 0.5pt の黒（表スタイルは読み込んでいない）。
+/// 列の幅は編集で決めた値、無ければ等分。行の高さはセルの中身と `trHeight` から決める。
+/// 罫線は指定が無ければ 0.5pt の黒（表スタイルの罫線は読み込んでいない）。
 /// shortcut: 入れ子の表は表として組まず、中の段落をセルの順に縦に並べて描く（編集はできない）。
 /// 直すときは `CellPara` に表を持たせて `layout_table` を再帰する。
 fn layout_table(
@@ -1343,7 +1426,12 @@ fn layout_table(
     let mut row_notes = vec![];
     for (ri, row) in t.rows.iter().enumerate() {
         let mut cells = vec![];
-        let mut x = 0.0;
+        let spare = width - w.iter().sum::<f32>();
+        let mut x = match l.align {
+            Some(Align::Center) => spare / 2.0,
+            Some(Align::Right) => spare,
+            _ => 0.0,
+        };
         for (ci, cell) in row.cells.iter().enumerate() {
             let cx = x;
             x += w.get(ci).copied().unwrap_or(0.0);
@@ -1356,6 +1444,7 @@ fn layout_table(
             let inner = (width - CELL_PAD_PT * 2.0).max(1.0);
             let mut shown = vec![];
             let origin = row.from(ci).first().copied();
+            let look = origin.and_then(|o| l.looks.get(&o));
             for (block, b) in cell.iter().enumerate() {
                 match b {
                     DocBlock::Paragraph(p) => shown.push((block, false, p)),
@@ -1394,19 +1483,25 @@ fn layout_table(
                         view,
                         notes,
                         style.as_ref(),
+                        look,
                     );
                     para.nested = nested;
                     row_notes.extend(found.into_iter().map(|gl| (ri, gl)));
                     para
                 })
                 .collect();
-            let fill = fills.get(&(ri, ci)).and_then(|f| parse_color(f));
+            let fill = fills
+                .get(&(ri, ci))
+                .copied()
+                .or(look.and_then(|k| k.fill.as_ref()))
+                .and_then(|f| parse_color(f));
             cells.push(CellGlyphs {
                 index: ci,
                 x: cx,
                 width,
                 row_span,
                 fill,
+                valign: look.map_or(CellVAlign::Top, |k| k.valign),
                 paras,
             });
         }
@@ -1415,6 +1510,11 @@ fn layout_table(
             .filter(|c| c.row_span == 1)
             .map(|c| c.paras.iter().map(CellPara::height).sum())
             .fold(0.0, f32::max);
+        let height = match row.height {
+            Some((h, true)) => h as f32 / 20.0,
+            Some((h, false)) => height.max(h as f32 / 20.0),
+            None => height,
+        };
         rows.push((height, cells));
     }
     // 縦に結合したセルが入り切らなければ、範囲の最後の行を伸ばす。
@@ -1529,7 +1629,15 @@ fn part_lines(part: &CellPart) -> Vec<CellLine> {
 fn part_contents(part: &CellPart) -> (Vec<CellLine>, Vec<(usize, usize, Point)>) {
     const EPS: f32 = 1e-3;
     let (mut out, mut figures) = (vec![], vec![]);
-    let (mut v, mut shift) = (0.0, None);
+    // 中央・下寄せ。ページで分かれたセルは上寄せのまま。
+    let frac = match part.cell.valign {
+        _ if part.from != 0.0 || part.to != f32::INFINITY => 0.0,
+        CellVAlign::Top => 0.0,
+        CellVAlign::Center => 0.5,
+        CellVAlign::Bottom => 1.0,
+    };
+    let content: f32 = part.cell.paras.iter().map(CellPara::height).sum();
+    let (mut v, mut shift) = ((part.rect.height - content).max(0.0) * frac, None);
     let shows =
         |bottom: f32| (part.from == 0.0 || bottom > part.from + EPS) && bottom <= part.to + EPS;
     for (k, p) in part.cell.paras.iter().enumerate() {
@@ -1602,12 +1710,7 @@ fn table_items(
             for &(para, i, origin) in &figures {
                 let f = &part.cell.paras[para].figures[i];
                 if let Some(data) = f.data.as_ref().filter(|_| f.behind == behind) {
-                    out.push(DisplayItem::Image {
-                        image: ImageId(images.len() as u32),
-                        origin,
-                        size: f.size,
-                    });
-                    images.push(data.clone());
+                    push_image(out, images, data, origin, f.size, f.crop);
                 }
             }
         };
@@ -1889,12 +1992,7 @@ fn picture_items(
         if p.behind != behind {
             continue;
         }
-        out.push(DisplayItem::Image {
-            image: ImageId(images.len() as u32),
-            origin,
-            size: p.size,
-        });
-        images.push(p.data.clone());
+        push_image(out, images, &p.data, origin, p.size, p.crop);
     }
 }
 
@@ -2002,20 +2100,12 @@ fn header_footer_items(
             }
             for f in &p.figures {
                 let Some(data) = &f.data else { continue };
-                let item = DisplayItem::Image {
-                    image: ImageId(images.len() as u32),
-                    origin: Point {
-                        x: g.margins[3] + f.x,
-                        y: f.y + if f.flow { y } else { top },
-                    },
-                    size: f.size,
+                let origin = Point {
+                    x: g.margins[3] + f.x,
+                    y: f.y + if f.flow { y } else { top },
                 };
-                images.push(data.clone());
-                if f.behind {
-                    behind.push(item);
-                } else {
-                    out.push(item);
-                }
+                let to = if f.behind { &mut *behind } else { &mut *out };
+                push_image(to, images, data, origin, f.size, f.crop);
             }
             y += p.figures_height;
         }
@@ -2620,5 +2710,35 @@ mod tests {
         assert_eq!((n, t.as_str()), (2, "あxyいう"));
         assert_eq!(strokes(&d, RevisionView::Final), (0, "あいう".into()));
         assert_eq!(strokes(&d, RevisionView::Original), (0, "あxy".into()));
+    }
+}
+
+#[cfg(test)]
+mod crop_tests {
+    use super::*;
+
+    #[test]
+    fn a_cropped_picture_shows_only_the_kept_part() {
+        let (mut out, mut images) = (vec![], vec![]);
+        let at = Point { x: 10.0, y: 20.0 };
+        let size = Size {
+            width: 50.0,
+            height: 40.0,
+        };
+        let data: Arc<[u8]> = Arc::from([0u8].as_slice());
+        push_image(
+            &mut out,
+            &mut images,
+            &data,
+            at,
+            size,
+            [25_000, 0, 25_000, 0],
+        );
+        assert!(matches!(out[0], DisplayItem::PushClip(_)));
+        let DisplayItem::Image { origin, size, .. } = out[1] else {
+            panic!()
+        };
+        assert_eq!((origin.x, size.width, size.height), (-15.0, 100.0, 40.0));
+        assert!(matches!(out[2], DisplayItem::Pop));
     }
 }

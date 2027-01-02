@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 mod calc;
 mod write;
-pub use calc::{PivotGrid, pivot_grid};
+pub(crate) use calc::iso_date;
+pub use calc::{PivotGrid, date_label, pivot_grid};
 pub(crate) use calc::{build_cache, source_fits};
 pub(crate) use write::pivot_changes;
 

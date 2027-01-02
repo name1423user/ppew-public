@@ -138,6 +138,7 @@ fn layout_body_uses_section_vertical_distance_and_figures() {
         },
     }];
     d.images = vec![Image {
+        crop: [0; 4],
         rel_id: None,
         wrap: Wrap::TopAndBottom,
         size: Some((0, 127000)),
@@ -397,6 +398,7 @@ fn images_are_drawn_inline_and_floating() {
     use ppew_wml::model::{Align, Image, ImagePlacement, NewImage, Source, Wrap};
     let mut d = doc(&["あ", "い"]);
     let image = |wrap, offset| Image {
+        crop: [0; 4],
         rel_id: None,
         wrap,
         size: Some((127_0000, 63_5000)), // 100 x 50pt
@@ -1011,4 +1013,34 @@ fn a_picture_is_found_where_it_is_drawn() {
     let hit = |x, y| body.picture_at(&laid[0], x, y);
     assert_eq!(hit(origin.x + 1.0, origin.y + 1.0), Some((0, 1)));
     assert_eq!(hit(origin.x + size.width + 1.0, origin.y + 1.0), None);
+}
+
+#[test]
+fn a_tall_header_pushes_the_body_down() {
+    use ppew_wml::model::{HeaderFooter, HeaderFooterKind, HeaderFooterRef, HeaderFooterScope};
+    let mut d = doc(&["あ"]);
+    let part = "/word/header1.xml";
+    d.sections = vec![Section {
+        columns: 1,
+        header_footer_refs: vec![HeaderFooterRef {
+            kind: HeaderFooterKind::Header,
+            scope: HeaderFooterScope::Default,
+            rel_id: "r".into(),
+            part: Some(part.into()),
+        }],
+        ..Default::default()
+    }];
+    d.headers_footers = vec![HeaderFooter {
+        kind: HeaderFooterKind::Header,
+        scope: HeaderFooterScope::Default,
+        blocks: vec![Block::Paragraph(Paragraph::default()); 10],
+        wrapped: vec![],
+        source: Source {
+            part: part.into(),
+            index: 0,
+        },
+    }];
+    let b = layout_body(&d);
+    // 36pt の位置から 10 行ぶん下で本文が始まる。
+    assert!(b.sections[0].geo.margins[0] > 136.0);
 }

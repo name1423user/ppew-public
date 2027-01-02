@@ -136,7 +136,7 @@ impl Editor {
             };
             // 文字の無いランは、削除で消える分（`from`〜`to` の内側）だけ写す。端のものは文書に残るので写さない
             let j = split_runs(&mut p.runs, e);
-            if b == to.block {
+            if b == to.block && !self.takes_last_pictures(from, to) {
                 p.runs.truncate(j);
             }
             let mut i = split_runs(&mut p.runs, s);

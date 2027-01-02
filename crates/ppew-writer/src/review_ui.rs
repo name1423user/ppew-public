@@ -51,12 +51,16 @@ impl WriterApp {
             }
             Command::AcceptAllRevisions => {
                 self.act(cx, |t| {
-                    t.edit_document(|e| e.accept_all_revisions());
+                    if !t.refuse_resolve() {
+                        t.edit_document(|e| e.accept_all_revisions());
+                    }
                 });
             }
             Command::RejectAllRevisions => {
                 self.act(cx, |t| {
-                    t.edit_document(|e| e.reject_all_revisions());
+                    if !t.refuse_resolve() {
+                        t.edit_document(|e| e.reject_all_revisions());
+                    }
                 });
             }
             Command::InsertToc => {

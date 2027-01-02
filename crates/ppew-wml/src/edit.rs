@@ -825,6 +825,19 @@ impl Editor {
     }
 
     /// 段落の画像を、そのランのある側へ振り分ける（ランを引けない画像は前）。
+    /// 頭から、画像だけの最後の段落まで選んだ（すべて選択）。段落の中の位置では画像の後ろを
+    /// 指せないので、その画像も選んだことにする。
+    pub(crate) fn takes_last_pictures(&self, from: Pos, to: Pos) -> bool {
+        let body = &self.doc.body;
+        let first = body.iter().position(|b| matches!(b, Block::Paragraph(_)));
+        from.offset == 0
+            && Some(from.block) == first
+            && to.block > from.block
+            && to.block + 1 == end_of_text(&self.doc)
+            && matches!(&body[to.block], Block::Paragraph(p) if char_len(&p.runs) == 0
+                && p.runs.iter().any(|r| r.image.is_some() || r.new_image.is_some()))
+    }
+
     pub(crate) fn divide_images(&self, first: &mut Paragraph, last: &mut Paragraph) {
         let mut all = std::mem::take(&mut first.images);
         all.extend(std::mem::take(&mut last.images));
@@ -1058,6 +1071,21 @@ impl Editor {
                 self.checked(to)?;
                 if from > to {
                     return Err(EditError::OutOfRange);
+                }
+                if self.takes_last_pictures(from, to) {
+                    let mut rest = self.para(to.block)?.clone();
+                    rest.runs
+                        .retain(|r| r.image.is_none() && r.new_image.is_none());
+                    rest.images.clear();
+                    let remove = to.block - from.block + 1;
+                    let body = Step::Body(from.block, remove, vec![Block::Paragraph(rest)]);
+                    return Ok(match self.sections_without(from.block, to.block) {
+                        Some(sections) => {
+                            let hf = self.doc.headers_footers.clone();
+                            Step::Many(vec![body, Step::Layout(sections, hf)])
+                        }
+                        None => body,
+                    });
                 }
                 let mut p = self.para(from.block)?.clone();
                 let last = self.para(to.block)?;

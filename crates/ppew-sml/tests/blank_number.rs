@@ -47,3 +47,17 @@ fn blank_number_cell_is_empty_and_not_saved_as_zero() {
         assert!(xml[..end].ends_with('/'), "{xml}");
     }
 }
+
+/// 空のマス（数の 0）の年・月・日は Excel と同じく 1900・1・0（#NUM! にしない）。
+#[test]
+fn blank_cell_date_parts_match_excel() {
+    let mut wb = new_workbook().unwrap();
+    for (col, f) in ["=YEAR(A20)", "=MONTH(A20)", "=DAY(A20)"]
+        .into_iter()
+        .enumerate()
+    {
+        wb.set_input(0, 1, col as i32 + 1, f).unwrap();
+    }
+    let got: Vec<_> = (1..=3).map(|c| wb.cell_text(0, 1, c)).collect();
+    assert_eq!(got, ["1900", "1", "0"]);
+}

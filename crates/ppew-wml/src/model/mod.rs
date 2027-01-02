@@ -55,6 +55,8 @@ pub struct Document {
     pub mirror_margins: bool,
     /// `settings.xml` の `trackRevisions`（変更履歴の記録がオン）。
     pub track_revisions: bool,
+    /// `settings.xml` の `documentProtection`（効いているもの）。保存は元のまま。
+    pub protection: Option<Protection>,
     /// `settings.xml` の `defaultTabStop`（twip）。無ければ 720。
     pub default_tab_stop: Option<u32>,
     /// 本文の部品名（例 `/word/document.xml`）。
@@ -81,6 +83,25 @@ impl Paragraph {
             .max_by_key(|&(_, i)| i)
             .unwrap_or((&self.source.part, self.source.index))
     }
+}
+
+/// 編集の制限（Word の「編集の制限」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protection {
+    pub kind: ProtectionKind,
+    /// 解除にパスワードが要る（このアプリでは確かめられないので解除できない）。
+    pub password: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectionKind {
+    ReadOnly,
+    /// コメントだけ付けられる。
+    Comments,
+    /// 変更は必ず履歴に残る。
+    Tracked,
+    /// 入力欄だけ記入できる。
+    Forms,
 }
 
 /// 入力欄の中の、直せる段落1つ。`block`・`nth` は元の XML の中の場所。
@@ -974,6 +995,35 @@ pub struct TableLayout {
     pub border: Option<Border>,
     /// 表スタイルの id（段落の間隔などの既定。表示だけに使う）。
     pub style: Option<String>,
+    /// 表そのものの寄せ（`tblPr/jc`。表示だけに使う）。
+    pub align: Option<Align>,
+    /// セルの見た目（塗り・縦の位置・表スタイルの文字。表示だけに使う）。鍵は読み込んだときのセル
+    /// （行, 列）= `TableRow::cell_from` の先頭なので、行や列を足し引きしてもずれない。
+    pub looks: std::collections::BTreeMap<(usize, usize), CellLook>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CellLook {
+    /// 表・表スタイルから来る塗り（セル自身の塗りは `TableLayout::fills`）。
+    pub fill: Option<String>,
+    pub color: Option<String>,
+    pub bold: bool,
+    pub valign: CellVAlign,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CellVAlign {
+    #[default]
+    Top,
+    Center,
+    Bottom,
+}
+
+/// 表スタイルの塗りと文字。`cond` は `tblStylePr` の種類（`firstRow` など）ごと。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableStyleLook {
+    pub base: CellLook,
+    pub cond: std::collections::BTreeMap<String, CellLook>,
 }
 
 /// 結合したセルの範囲（左上が `row`・`col`）。
@@ -1002,6 +1052,8 @@ pub struct TableRow {
     pub cells: Vec<Vec<Block>>,
     /// 行の前の空き（`w:gridBefore`）。`cells` の先頭のこの数は、セルではない。
     pub grid_before: usize,
+    /// `w:trHeight`（twip, ちょうどか）。ちょうどでなければ「以上」。表示だけに使う。
+    pub height: Option<(u32, bool)>,
     /// セルごとの、中身の元のセル（読み込んだ表の行, 列）。先頭がセルの設定（`tcPr`）の元。結合で中身を
     /// 移すと増え、`Block` の `Source::index` は並べた元のセルの子を通しで数えた位置になる。
     /// 足りない分は新しいセル。
@@ -1042,6 +1094,8 @@ pub struct Image {
     pub size: Option<(u64, u64)>,
     /// 浮動の位置（EMU。`positionH`・`positionV` の `posOffset`）。
     pub offset: Option<(i64, i64)>,
+    /// 切り抜き（左・上・右・下。各辺 1/1000 %、`a:srcRect` そのまま）。
+    pub crop: [i32; 4],
     /// 画像の部品名（rels をたどった先。外部の Target は `None`）。
     pub part: Option<String>,
     pub placement: ImagePlacement,

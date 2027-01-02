@@ -43,6 +43,8 @@ pub(super) struct Collect {
     cell_wrapped: Vec<CellText>,
     /// `w:vanish` を持つ文字スタイルの id（`rStyle` で隠れるランを見分ける）。
     pub hidden_styles: std::collections::HashSet<String>,
+    /// 表スタイルの id → 塗りと文字。
+    pub table_styles: std::collections::HashMap<String, TableStyleLook>,
     /// (コメント id, 始まりか, 本文のブロック位置, 段落内の文字位置)。
     pub marks: Vec<(i32, bool, usize, usize)>,
 }
@@ -53,7 +55,14 @@ fn num(n: &Node, key: &str) -> Option<u32> {
 
 pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Document, LoadError> {
     let mut budget = Budget::new(lim);
-    parse_document_marks(xml, part, &mut budget, Default::default()).map(|(d, _)| d)
+    parse_document_marks(
+        xml,
+        part,
+        &mut budget,
+        Default::default(),
+        Default::default(),
+    )
+    .map(|(d, _)| d)
 }
 
 type Mark = (i32, bool, usize, usize);
@@ -64,10 +73,12 @@ pub(super) fn parse_document_marks(
     part: &str,
     budget: &mut Budget,
     hidden_styles: std::collections::HashSet<String>,
+    table_styles: std::collections::HashMap<String, TableStyleLook>,
 ) -> Result<(Document, Vec<Mark>), LoadError> {
     let mut doc = Document::default();
     let mut cx = Collect {
         hidden_styles,
+        table_styles,
         ..Default::default()
     };
     let (body, fonts) = (&mut doc.body, &mut doc.fonts);
@@ -170,11 +181,38 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
 
     let mut layout = TableLayout::default();
     let mut merges: Vec<CellMerge> = vec![];
+    let tblpr = t.child("tblPr");
+    layout.style = tblpr.and_then(|p| p.child("tblStyle")?.attr("val").map(Into::into));
+    layout.align = match tblpr.and_then(|p| p.child("jc")?.attr("val")) {
+        Some("center") => Some(Align::Center),
+        Some("right" | "end") => Some(Align::Right),
+        _ => None,
+    };
+    let table_fill = tblpr.and_then(cell_fill);
+    let style_look = layout
+        .style
+        .as_deref()
+        .and_then(|id| cx.table_styles.get(id))
+        .cloned()
+        .unwrap_or_default();
+    // `tblLook`（どの条件つきの書式を使うか）。古い形は16進の `val`。
+    let tbl_look = tblpr.and_then(|p| p.child("tblLook"));
+    let bits = tbl_look
+        .and_then(|l| u32::from_str_radix(l.attr("val")?, 16).ok())
+        .unwrap_or(0x04a0);
+    let on = |name: &str, bit: u32| match tbl_look.and_then(|l| l.attr(name)) {
+        Some(v) => matches!(v, "1" | "true" | "on"),
+        None => bits & bit != 0,
+    };
+    let (first_row, last_row) = (on("firstRow", 0x20), on("lastRow", 0x40));
+    let (first_col, last_col) = (on("firstColumn", 0x80), on("lastColumn", 0x100));
+    let banded = !on("noHBand", 0x200);
     let mut tc_widths: Vec<Option<u32>> = vec![];
     let mut cell_borders = false;
     // 縦の結合が続いている列 → `merges` の番号
     let mut above = std::collections::BTreeMap::new();
     let mut rows = vec![];
+    let row_count = trs.len();
     for (row, (index, r)) in trs.into_iter().enumerate() {
         let grid_before = if expand { before(r) } else { 0 };
         let mut cells: Vec<Vec<Block>> = vec![vec![]; grid_before];
@@ -214,6 +252,36 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
             if head && let Some(f) = pr.and_then(cell_fill) {
                 layout.fills.push((row, col, f));
             }
+            // 弱い順に重ねる: 表の塗り < スタイル < 縞 < 端の列 < 端の行。
+            let mut look = CellLook {
+                fill: style_look.base.fill.clone().or_else(|| table_fill.clone()),
+                ..Default::default()
+            };
+            let band = row
+                .checked_sub(usize::from(first_row))
+                .filter(|_| banded && !(last_row && row + 1 == row_count))
+                .map(|i| if i % 2 == 0 { "band1Horz" } else { "band2Horz" });
+            let kinds = [
+                band,
+                (first_col && col == 0).then_some("firstCol"),
+                (last_col && col + col_span >= widest).then_some("lastCol"),
+                (first_row && row == 0).then_some("firstRow"),
+                (last_row && row + 1 == row_count).then_some("lastRow"),
+            ];
+            let conds = kinds.into_iter().flatten();
+            for c in conds.filter_map(|k| style_look.cond.get(k)) {
+                look.fill = c.fill.clone().or(look.fill);
+                look.color = c.color.clone().or(look.color);
+                look.bold |= c.bold;
+            }
+            look.valign = match pr.and_then(|p| p.child("vAlign")?.attr("val")) {
+                Some("center") => CellVAlign::Center,
+                Some("bottom") => CellVAlign::Bottom,
+                _ => CellVAlign::Top,
+            };
+            if head && look != CellLook::default() {
+                layout.looks.insert((row, col), look);
+            }
             let w = pr.and_then(|p| p.child("tcW"));
             if col_span == 1
                 && let Some(w) = w.filter(|w| w.attr("type").is_none_or(|t| t == "dxa"))
@@ -252,6 +320,12 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
             cant_split: flag("cantSplit"),
             cells,
             grid_before,
+            height: r.child("trPr").and_then(|p| {
+                let h = p.child("trHeight")?;
+                let exact = h.attr("hRule") == Some("exact");
+                // Word の上限（22 インチ）
+                num(h, "val").map(|v| (v.min(31_680), exact))
+            }),
             cell_from,
             source: Source {
                 part: source.part.clone(),
@@ -267,9 +341,6 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
             .and_then(|p| p.child("tblBorders"))
             .and_then(even_border);
     }
-    layout.style = t
-        .child("tblPr")
-        .and_then(|p| p.child("tblStyle")?.attr("val").map(Into::into));
     let grid = t.child("tblGrid");
     let grid = grid.iter().flat_map(|g| &g.children);
     let grid: Vec<_> = grid.filter(|c| c.name == "gridCol").collect();
@@ -293,13 +364,13 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
     }
 }
 
-fn hex_color(v: Option<&str>) -> Option<String> {
+pub(super) fn hex_color(v: Option<&str>) -> Option<String> {
     v.filter(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_ascii_uppercase)
 }
 
 /// `w:shd` の塗りの色。網かけの模様は地の色だけ。
-fn cell_fill(pr: &Node) -> Option<String> {
+pub(super) fn cell_fill(pr: &Node) -> Option<String> {
     let shd = pr.child("shd")?;
     match shd.attr("val") {
         Some("solid") => hex_color(shd.attr("color")),
@@ -589,6 +660,8 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
                 mark(c, RevisionKind::Delete, start, start, deleted)
             };
             para.revisions.push(m);
+        } else if MATH_PARTS.contains(&c.name.as_str()) {
+            math_part(c, para, len, cx);
         } else {
             let first = para.runs.len();
             // `fldSimple` は上で `fields` に足してある。
@@ -606,6 +679,95 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
                 }
             }
         }
+    }
+}
+
+/// 数式（OMML）の組み立て。平らに並べると別の意味に読めるので、記号を足して1行の式にする。
+pub(crate) const MATH_PARTS: [&str; 10] = [
+    "f", "d", "rad", "sSup", "sSub", "sSubSup", "nary", "m", "limLow", "limUpp",
+];
+
+/// 足した記号はランの文字に入る。保存は元の XML のままで、直した段落は断る（`save/body.rs`）。
+fn math_part(c: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collect) {
+    let pr = c
+        .children
+        .iter()
+        .find(|k| k.name.ends_with("Pr") && k.name != "ctrlPr");
+    let chr = |name: &str, default: &str| {
+        let v = pr.and_then(|p| p.child(name)?.attr("val"));
+        v.unwrap_or(default).to_string()
+    };
+    let add = |para: &mut Paragraph, len: &mut usize, at: usize, front: bool, s: &str| {
+        let run = match front {
+            true => para.runs.get_mut(at),
+            false => para.runs.last_mut(),
+        };
+        if let Some(r) = run {
+            match front {
+                true => r.text.insert_str(0, s),
+                false => r.text.push_str(s),
+            }
+            *len += s.chars().count();
+        }
+    };
+    let mut seen = 0;
+    for part in c.children.iter().filter(|k| !k.name.ends_with("Pr")) {
+        let first = para.runs.len();
+        let text = text_of(part);
+        let wrap = text.chars().count() > 1 && !text.chars().all(char::is_alphanumeric);
+        let (mut before, mut after) = (String::new(), "");
+        match (c.name.as_str(), part.name.as_str()) {
+            ("f", "num" | "den") if wrap => (before, after) = ("(".into(), ")"),
+            ("sSup" | "sSubSup", "sup") | ("limUpp", "lim") | ("nary", "sup") => {
+                before = "^".into()
+            }
+            ("sSub" | "sSubSup", "sub") | ("limLow", "lim") | ("nary", "sub") => {
+                before = "_".into()
+            }
+            _ => {}
+        }
+        if matches!(before.as_str(), "^" | "_") && wrap {
+            before.push('(');
+            after = ")";
+        }
+        match (c.name.as_str(), part.name.as_str()) {
+            ("f", "den") => before.insert(0, '/'),
+            ("d", _) if seen == 0 => before = chr("begChr", "("),
+            ("d", _) => before = chr("sepChr", "|"),
+            ("rad", "e") => {
+                before = "√".into();
+                if wrap {
+                    before.push('(');
+                    after = ")";
+                }
+            }
+            ("m", "mr") if seen > 0 => before = ";".into(),
+            _ => {}
+        }
+        if c.name == "nary" && seen == 0 && !text.is_empty() {
+            before.insert_str(0, &chr("chr", "∫"));
+        }
+        if c.name == "m" {
+            // 行の中の要素は「,」で分ける。
+            for (i, e) in part.children.iter().filter(|e| e.name == "e").enumerate() {
+                let at = para.runs.len();
+                collect_runs(e, para, len, cx);
+                if i > 0 && para.runs.len() > at {
+                    add(para, len, at, true, ",");
+                }
+            }
+        } else {
+            collect_runs(part, para, len, cx);
+        }
+        if para.runs.len() > first {
+            add(para, len, first, true, &before);
+            add(para, len, first, false, after);
+            seen += 1;
+        }
+    }
+    if c.name == "d" && seen > 0 {
+        let end = chr("endChr", ")");
+        add(para, len, 0, false, &end);
     }
 }
 
@@ -883,6 +1045,12 @@ fn parse_image(d: &Node, source: &Source) -> Option<Image> {
         rel_id: a.find("blip").and_then(|b| b.attr("embed")).map(Into::into),
         wrap,
         size: emu(ext, "cx").zip(emu(ext, "cy")),
+        crop: ["l", "t", "r", "b"].map(|k| {
+            let v = a
+                .find("srcRect")
+                .and_then(|s| s.attr(k)?.trim().parse().ok());
+            v.unwrap_or(0).clamp(-1_000_000, 100_000)
+        }),
         offset: if anchor {
             off("positionH").zip(off("positionV"))
         } else {
@@ -1086,6 +1254,51 @@ mod tests {
     }
 
     #[test]
+    fn a_table_keeps_its_place_row_height_valign_and_style_colours() {
+        let x = "<w:document xmlns:w=\"w\"><w:body><w:tbl><w:tblPr><w:tblStyle w:val=\"T\"/><w:jc w:val=\"center\"/></w:tblPr><w:tr><w:trPr><w:trHeight w:val=\"800\" w:hRule=\"exact\"/></w:trPr><w:tc><w:tcPr><w:vAlign w:val=\"bottom\"/></w:tcPr><w:p/></w:tc></w:tr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl></w:body></w:document>";
+        let styles = "<w:styles xmlns:w=\"w\"><w:style w:type=\"table\" w:styleId=\"T\"><w:tcPr><w:shd w:fill=\"EEEEEE\"/></w:tcPr><w:tblStylePr w:type=\"firstRow\"><w:rPr><w:b/><w:color w:val=\"FFFFFF\"/></w:rPr><w:tcPr><w:shd w:fill=\"4472C4\"/></w:tcPr></w:tblStylePr></w:style></w:styles>";
+        let mut b = Budget::new(&XmlLimits::default());
+        let looks = super::super::styles::parse_table_styles(styles.as_bytes(), &mut b).unwrap();
+        let (d, _) =
+            parse_document_marks(x.as_bytes(), "d", &mut b, Default::default(), looks).unwrap();
+        let Block::Table(t) = &d.body[0] else {
+            panic!()
+        };
+        assert_eq!(t.layout.align, Some(Align::Center));
+        assert_eq!(t.rows[0].height, Some((800, true)));
+        let head = &t.layout.looks[&(0, 0)];
+        assert_eq!(head.fill.as_deref(), Some("4472C4"));
+        assert_eq!(head.color.as_deref(), Some("FFFFFF"));
+        assert!(head.bold && head.valign == CellVAlign::Bottom);
+        assert_eq!(t.layout.looks[&(1, 0)].fill.as_deref(), Some("EEEEEE"));
+    }
+
+    #[test]
+    fn a_formula_reads_as_the_same_formula() {
+        let r = |t: &str| format!("<m:r><m:t>{t}</m:t></m:r>");
+        let frac = format!(
+            "<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f>",
+            r("a+b"),
+            r("c")
+        );
+        let delim = format!("<m:d><m:e>{}</m:e></m:d>", r("x"));
+        let sup = format!(
+            "<m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup>",
+            r("y"),
+            r("2")
+        );
+        let x = format!(
+            "<w:document xmlns:w=\"w\" xmlns:m=\"m\"><w:body><w:p><m:oMath>{frac}{delim}{sup}</m:oMath></w:p></w:body></w:document>"
+        );
+        let d = parse_document_xml(x.as_bytes(), "d", &XmlLimits::default()).unwrap();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "(a+b)/c(x)y^2");
+    }
+
+    #[test]
     fn positions_count_chars_across_runs_and_revisions() {
         let x = "<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>あい</w:t></w:r><w:commentRangeStart w:id=\"0\"/><w:ins w:id=\"1\"><w:r><w:t>うえ</w:t></w:r><w:r><w:rPr><w:rPrChange w:id=\"2\"/></w:rPr><w:t>お</w:t></w:r></w:ins><w:del w:id=\"3\"><w:r><w:delText>x</w:delText></w:r></w:del><w:commentRangeEnd w:id=\"0\"/></w:p></w:body></w:document>";
         let lim = XmlLimits::default();
@@ -1093,6 +1306,7 @@ mod tests {
             x.as_bytes(),
             "d",
             &mut Budget::new(&lim),
+            Default::default(),
             Default::default(),
         )
         .unwrap();

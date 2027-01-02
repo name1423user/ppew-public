@@ -87,6 +87,52 @@ pub(super) fn parse_styles_xml(
     Ok((default_size, default_face, styles, default_para))
 }
 
+/// 表スタイルの塗りと条件つきの書式。`basedOn` の親の分は子に無いところだけ継ぐ。
+pub(super) fn parse_table_styles(
+    xml: &[u8],
+    budget: &mut Budget,
+) -> Result<std::collections::HashMap<String, TableStyleLook>, LoadError> {
+    use super::document::{cell_fill, hex_color};
+    let mut out = std::collections::HashMap::new();
+    let Some(root) = parse_tree(xml, budget)? else {
+        return Ok(out);
+    };
+    let look = |n: &Node| {
+        let rpr = n.child("rPr");
+        CellLook {
+            fill: n.child("tcPr").and_then(cell_fill),
+            color: rpr.and_then(|r| hex_color(r.child("color")?.attr("val"))),
+            bold: rpr.is_some_and(|r| r.flag("b")),
+            ..Default::default()
+        }
+    };
+    let styles: std::collections::HashMap<&str, &Node> = root
+        .children
+        .iter()
+        .filter(|s| s.name == "style" && s.attr("type") == Some("table"))
+        .filter_map(|s| Some((s.attr("styleId")?, s)))
+        .collect();
+    for (&id, &style) in &styles {
+        let mut got = TableStyleLook::default();
+        let mut cur = Some(style);
+        // 循環は段の数で打ち切る
+        for _ in 0..8 {
+            let Some(s) = cur else { break };
+            got.base.fill = got.base.fill.take().or(look(s).fill);
+            for c in s.children.iter().filter(|c| c.name == "tblStylePr") {
+                if let Some(kind) = c.attr("type") {
+                    got.cond.entry(kind.into()).or_insert_with(|| look(c));
+                }
+            }
+            cur = s
+                .child("basedOn")
+                .and_then(|b| styles.get(b.attr("val")?).copied());
+        }
+        out.insert(id.into(), got);
+    }
+    Ok(out)
+}
+
 /// テーマの `a:fontScheme` を、`w:rFonts` のテーマ指定の名前で引ける表にする。和文は `Jpan` を優先する。
 pub(super) fn parse_theme_fonts(
     xml: &[u8],
@@ -181,20 +227,53 @@ pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Num
     Ok(out)
 }
 
+type Settings = (bool, bool, Option<u32>, bool, Option<Protection>);
+
 /// `settings.xml` の（`evenAndOddHeaders`, `mirrorMargins`, `defaultTabStop`, `trackRevisions`）。
-pub(super) fn parse_settings(
-    xml: &[u8],
-    budget: &mut Budget,
-) -> Result<(bool, bool, Option<u32>, bool), LoadError> {
+pub(super) fn parse_settings(xml: &[u8], budget: &mut Budget) -> Result<Settings, LoadError> {
     Ok(
-        parse_tree(xml, budget)?.map_or((false, false, None, false), |r| {
+        parse_tree(xml, budget)?.map_or((false, false, None, false, None), |r| {
             let tab = r.child("defaultTabStop").and_then(|t| u32_attr(t, "val"));
             (
                 r.flag("evenAndOddHeaders"),
                 r.flag("mirrorMargins"),
                 tab,
                 r.flag("trackRevisions"),
+                r.child("documentProtection").and_then(|p| {
+                    let on = matches!(p.attr("enforcement"), Some("1" | "true" | "on"));
+                    let kind = match p.attr("edit")? {
+                        "readOnly" => ProtectionKind::ReadOnly,
+                        "comments" => ProtectionKind::Comments,
+                        "trackedChanges" => ProtectionKind::Tracked,
+                        "forms" => ProtectionKind::Forms,
+                        _ => return None,
+                    };
+                    let password = p.attr("hash").or(p.attr("hashValue")).is_some();
+                    on.then_some(Protection { kind, password })
+                }),
             )
         }),
     )
+}
+
+#[cfg(test)]
+mod protection_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_enforced_restriction_is_read() {
+        let read = |on: &str| {
+            let xml = format!(
+                "<w:settings xmlns:w=\"w\"><w:documentProtection w:edit=\"forms\" w:enforcement=\"{on}\" w:hashValue=\"x\"/></w:settings>"
+            );
+            let mut b = Budget::new(&super::super::XmlLimits::default());
+            parse_settings(xml.as_bytes(), &mut b).unwrap().4
+        };
+        let forms = Protection {
+            kind: ProtectionKind::Forms,
+            password: true,
+        };
+        assert_eq!(read("1"), Some(forms));
+        assert_eq!(read("0"), None);
+    }
 }

@@ -343,3 +343,23 @@ fn rpr_change_goes_into_the_run() {
     );
     assert_eq!(inject("<r><t/></r>", ""), "<r><rPr>C</rPr><t/></r>");
 }
+
+#[test]
+fn text_in_a_formula_paragraph_is_not_rewritten() {
+    let xml = "<w:p><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num></m:f></m:oMath></w:p>";
+    let raw = parse_raw(xml.as_bytes()).unwrap();
+    let o = para(0, vec![run("a/", 0)]);
+    let dec = Decisions::default();
+    let sib = Siblings {
+        removed: &[],
+        decisions: &dec,
+        orig: &[],
+        raw: &[],
+        now: &[],
+        index: None,
+        scan: None,
+    };
+    let p = para(0, vec![run("a/b", 0)]);
+    let got = paragraph_xml(xml.as_bytes(), "w:", &p, Some((&o, &raw)), sib);
+    assert!(matches!(got, Err(SaveError::Unsupported(_))));
+}

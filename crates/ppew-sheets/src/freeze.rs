@@ -295,6 +295,21 @@ mod tests {
     }
 
     #[test]
+    fn freeze_ctrl_home_goes_to_split_and_scrolls_back() {
+        use crate::sheet_view::{CellKey, Goto};
+        let mut b = book("calc_basic.xlsx");
+        b.state.sel = (1, 1);
+        assert!(b.freeze_here(VP));
+        b.state.scroll = (b.src().col_axis().size(1), b.src().row_axis().size(1) * 3.0);
+        let to = |to| CellKey::Goto { to, extend: false };
+        b.state.sel = (5, 2);
+        b.key(to(Goto::RowStart), VP);
+        assert_eq!((b.state.sel, b.state.scroll.0), ((5, 1), 0.0));
+        b.key(to(Goto::First), VP);
+        assert_eq!((b.state.sel, b.state.scroll), ((1, 1), (0.0, 0.0)));
+    }
+
+    #[test]
     fn freeze_here_unfreeze_and_undo() {
         let mut b = book("print_setup.xlsx");
         assert!(!b.can_freeze(), "A1 では押せない");

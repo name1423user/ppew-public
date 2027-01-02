@@ -167,6 +167,7 @@ fn with_picture(align: Align, wrap: Wrap) -> DisplayList {
     )]);
     d.media.insert("/word/media/a.png".into(), vec![1u8].into());
     d.images = vec![Image {
+        crop: [0; 4],
         rel_id: None,
         wrap,
         size: Some((1_270_000, 635_000)),

@@ -98,6 +98,8 @@ pub struct SheetChart {
     pub content: ChartContent,
     /// 値の軸の目盛り線があるか（`ppew_core` の `Chart` に欄が無いので、描く側がこれを見る）。
     pub gridlines: bool,
+    /// 下の軸・左の軸のタイトル（同じく `Chart` に欄が無い）。
+    pub axis_titles: [Option<String>; 2],
 }
 
 /// グラフの種類・見た目・データ範囲（`Edit::AddChart`・`Edit::SetChart` の入力。AC-020）。
@@ -354,6 +356,7 @@ impl Workbook {
                             part: part.clone(),
                             content: read.content,
                             gridlines: read.gridlines,
+                            axis_titles: [read.titles.0.clone(), read.titles.1.clone()],
                         },
                         refs: read.refs,
                         spec,

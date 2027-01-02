@@ -71,7 +71,7 @@ fn broken() -> SaveError {
 }
 
 /// `A1`・`$B$2` → (行, 列)。
-fn parse_cell(s: &str) -> Option<(i32, i32)> {
+pub(crate) fn parse_cell(s: &str) -> Option<(i32, i32)> {
     let s = s.replace('$', "");
     let n = s.bytes().take_while(u8::is_ascii_alphabetic).count();
     if n == 0 || n > 3 || !s[n..].bytes().all(|b| b.is_ascii_digit()) {
