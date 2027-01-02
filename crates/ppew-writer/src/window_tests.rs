@@ -1708,6 +1708,7 @@ fn several_dropped_photos_go_into_the_document_in_order() {
         let mut b = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13];
         b.extend_from_slice(b"IHDR");
         b.extend_from_slice(&[0, 0, 0, w, 0, 0, 0, 10, 8, 2, 0, 0, 0]);
+        b.extend_from_slice(b"\0\0\0\0\0\0\0\0IEND\0\0\0\0");
         b
     };
     let (one, two) = (

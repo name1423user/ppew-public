@@ -1960,6 +1960,10 @@ impl TextInput {
                 return;
             }
         };
+        if !crate::image_ui::complete(img.ext, &img.data) {
+            self.notice = Some(crate::image_ui::MSG_CUT_OFF.to_string());
+            return;
+        }
         if !self.delete_selection() {
             return;
         }
@@ -2137,6 +2141,7 @@ mod tests {
         // 縦長（10x20）の PNG のヘッダ。
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         png.extend([0, 0, 0, 10, 0, 0, 0, 20, 8, 2, 0, 0, 0]);
+        png.extend(b"\0\0\0\0\0\0\0\0IEND\0\0\0\0");
         t.clear_notice();
         t.paste_image(png);
         let sizes: Vec<_> = t
