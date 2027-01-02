@@ -1327,3 +1327,39 @@ fn superscript_and_strikethrough_are_drawn() {
         .count();
     assert_eq!(lines, 1);
 }
+
+#[test]
+fn layout_shadow_fades_with_the_fill() {
+    let faint = Color {
+        a: 51,
+        ..Color::rgb(255, 0, 0)
+    };
+    let mut kind = geom("rect", Some(Fill::Solid(faint)), None);
+    if let ShapeKind::Geometry(g) = &mut kind {
+        g.shadow = Some(Shadow {
+            color: Color {
+                a: 100,
+                ..Color::BLACK
+            },
+            offset_x: pt(3.0),
+            offset_y: pt(3.0),
+            blur: Emu(0),
+        });
+    }
+    let list = run(&Slide {
+        shapes: vec![shape(tf(10.0, 10.0, 50.0, 50.0), kind)],
+        ..Slide::default()
+    });
+    let alphas: Vec<u8> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Fill {
+                paint: Paint::Solid(c),
+                ..
+            } => Some(c.a),
+            _ => None,
+        })
+        .collect();
+    assert!(alphas.contains(&20) && !alphas.contains(&100), "{alphas:?}");
+}
