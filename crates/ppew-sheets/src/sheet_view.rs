@@ -1524,9 +1524,11 @@ impl Book {
             }
             CellKey::Goto { to, extend } => {
                 let (rows, cols) = self.src().used();
+                // 枠を固定していれば、固定の外の左上・左端へ（Excel と同じ。固定の中へ移ると表が送られない）。
+                let (fr, fc) = self.panes();
                 let at = match to {
-                    Goto::First => (0, 0),
-                    Goto::RowStart => (self.moving(extend).0, 0),
+                    Goto::First => (fr, fc),
+                    Goto::RowStart => (self.moving(extend).0, fc),
                     Goto::Last => (rows.saturating_sub(1), cols.saturating_sub(1)),
                 };
                 self.move_to(at, extend, vp);
