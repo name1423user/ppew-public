@@ -1829,7 +1829,7 @@ fn window_sign_dialog_buttons_are_reachable_in_a_low_window() {
     let mut win = Win::open(900., 373., move |_, cx| PdfApp::new(Some(path), cx));
     win.update(|v, window, cx| v.sign_start(window, cx));
     let middle = gpui::point(gpui::px(450.), gpui::px(186.));
-    win.cx.simulate_event(gpui::ScrollWheelEvent {
+    win.cx.simulate_event(gpui::ScrollEvent {
         position: middle,
         delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
         ..Default::default()
