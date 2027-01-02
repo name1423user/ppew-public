@@ -43,6 +43,7 @@ mod rules;
 mod sort_filter;
 mod validation;
 mod wide;
+pub(crate) use autofill::{serial_to_ymd, ymd_to_serial};
 pub use chart::{CHART_EMU_MAX, CHART_MAX_SERIES, CHART_TITLE_MAX_CHARS};
 pub use clipboard::{PASTE_MAX_CELLS, PasteKind, parse_tsv};
 pub(crate) use cond::parse_sqref;

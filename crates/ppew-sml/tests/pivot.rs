@@ -976,6 +976,44 @@ mod pivot {
         ]
     }
 
+    /// 作ったばかりの表: 日付の行の見出しは数でなく日付（193）。
+    #[test]
+    fn pivot_new_table_labels_dates() {
+        let mut wb = ppew_sml::new_workbook().unwrap();
+        for (r, row) in [
+            ["日付", "品", "数"],
+            ["2026/1/6", "りんご", "2"],
+            ["2026/1/5", "みかん", "3"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (c, v) in row.into_iter().enumerate() {
+                wb.set_input(0, r as i32 + 1, c as i32 + 1, v).unwrap();
+            }
+        }
+        wb.apply(Edit::AddPivot {
+            source_sheet: 0,
+            source: (1, 1, 3, 3),
+            dest: PivotDest::Cell {
+                sheet: 0,
+                row: 3,
+                col: 6,
+            },
+            rows: vec![AxisField::Field(0)],
+            cols: vec![],
+            pages: vec![],
+            data: vec![DataField {
+                name: "合計 / 数".into(),
+                field: 2,
+                subtotal: Subtotal::Sum,
+            }],
+        })
+        .unwrap();
+        assert_eq!(wb.value(0, 4, 6), vt("2026/1/5"));
+        assert_eq!(wb.value(0, 5, 6), vt("2026/1/6"));
+    }
+
     #[test]
     fn pivot_add_in_a_cell_builds_cache_and_output_and_undoes_in_one_step() {
         let orig = fixture();

@@ -74,6 +74,7 @@ pub use format::{
 pub use functions::{ArgInfo, FunctionInfo, function, functions};
 pub use guard::{SmlLimits, check_formula};
 pub use linked::{current_values, open_table, source_path};
+pub use pivot::date_label;
 pub use pivot::{
     AxisField, CacheField, CacheSource, CacheValue, DataField, PageField, PivotCache, PivotGrid,
     PivotLayout, PivotTable, Subtotal, pivot_grid,

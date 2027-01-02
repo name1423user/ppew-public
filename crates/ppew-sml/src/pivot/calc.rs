@@ -79,11 +79,49 @@ pub(super) fn ascending(a: &CacheValue, b: &CacheValue) -> Ordering {
 const BLANK: &str = "(空白)";
 const ALL: &str = "(すべて)";
 
+/// `2026-01-31T09:30:00` → (シリアル値の日の部分, 時, 分, 秒)。
+fn parse_iso(s: &str) -> Option<(i64, u32, u32, u32)> {
+    let (date, time) = s.split_once('T').unwrap_or((s, "00:00:00"));
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.split(':').map(|p| p.parse::<f64>().ok());
+    let (h, mi, sec) = (t.next()??, t.next()??, t.next().flatten().unwrap_or(0.0));
+    let days = crate::edit::ymd_to_serial(y, m, day);
+    Some((days, h as u32, mi as u32, sec as u32))
+}
+
+/// 日付の項目の見出し（`2026/1/31`、時刻があれば `2026/1/31 9:30`）。読めなければそのまま。
+pub fn date_label(s: &str) -> String {
+    let Some((days, h, m, sec)) = parse_iso(s) else {
+        return s.to_string();
+    };
+    let (y, mo, d) = crate::edit::serial_to_ymd(days);
+    if (h, m, sec) == (0, 0, 0) {
+        format!("{y}/{mo}/{d}")
+    } else {
+        format!("{y}/{mo}/{d} {h}:{m:02}")
+    }
+}
+
+/// シリアル値 → `<d v>` の形。
+pub(crate) fn iso_date(serial: f64) -> String {
+    let total = (serial * 86_400.0).round() as i64;
+    let (y, m, d) = crate::edit::serial_to_ymd(total.div_euclid(86_400));
+    let s = total.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
+}
+
 /// 項目の見出し。
 fn label(v: &CacheValue) -> Value {
     match v {
         CacheValue::Number(n) => Value::Number(*n),
-        CacheValue::Text(s) | CacheValue::Date(s) => Value::Text(s.clone()),
+        CacheValue::Text(s) => Value::Text(s.clone()),
+        CacheValue::Date(s) => Value::Text(date_label(s)),
         CacheValue::Bool(b) => Value::Bool(*b),
         CacheValue::Error(e) => Value::Error(e.clone()),
         CacheValue::Missing => Value::Text(BLANK.into()),
@@ -128,7 +166,15 @@ impl Default for Acc {
 
 impl Acc {
     fn add(&mut self, v: &CacheValue) {
-        match v {
+        // 日付は数として集計する（Excel の日付はシリアル値）。
+        let date = match v {
+            CacheValue::Date(s) => parse_iso(s).map(|(days, h, m, sec)| {
+                let time = f64::from(h * 3600 + m * 60 + sec) / 86_400.0;
+                CacheValue::Number(days as f64 + time)
+            }),
+            _ => None,
+        };
+        match date.as_ref().unwrap_or(v) {
             CacheValue::Missing => return,
             CacheValue::Number(n) => {
                 self.sum += n;
