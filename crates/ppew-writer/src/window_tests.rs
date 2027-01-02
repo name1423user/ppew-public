@@ -1283,6 +1283,34 @@ fn a_heading_in_the_list_takes_the_caret_and_comes_into_view() {
 }
 
 #[test]
+fn a_heading_in_the_middle_of_a_page_comes_into_view_while_reading() {
+    let text: Vec<String> = (0..200).map(|i| format!("段落{i}")).collect();
+    let mut a = App::new("goto-heading-reading", &text.join("\n"));
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            t.click_in(
+                None,
+                Pos {
+                    block: 165,
+                    offset: 0,
+                },
+            );
+            t.edit_selection(|e, a, b| e.apply_style(a, b, Some("Heading1")));
+        });
+    });
+    a.update(|v, w, cx| v.run_command(Command::ReaderMode, w, cx));
+    a.settle();
+    a.scroll_to(0.);
+    a.settle();
+    let h = a.input(|t| crate::outline::headings(t.editor().document()).remove(0));
+    a.update(|v, _, cx| v.go_to_heading(h.block, h.body, cx));
+    a.settle();
+    a.settle();
+    let (at, view) = (a.at(165, 0), a.read(|v| v.scroll.bounds()));
+    assert!(view.contains(&at), "{at:?} {view:?}");
+}
+
+#[test]
 fn typing_after_inserting_a_toc_stays_out_of_the_toc() {
     let mut a = App::new("toc-caret", "見出し\n本文");
     let p = a.at(0, 1);
