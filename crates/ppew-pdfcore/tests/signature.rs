@@ -885,6 +885,10 @@ fn sign_error_messages_are_fixed() {
         (SignError::NoPage, "ページがありません"),
         (SignError::NoField, "署名できる署名欄がありません"),
         (SignError::Invalid, "署名の値が正しくありません"),
+        (
+            SignError::NoGlyph,
+            "名前か理由に、同梱のフォントに無い字があります",
+        ),
         (SignError::SignatureTooBig, "署名が大きすぎて入りません"),
         (SignError::Unsupported, "このファイルには署名できません"),
     ];
@@ -1787,4 +1791,20 @@ fn verify_indefinite_length_cms() {
     out[open..close].copy_from_slice(ber.as_bytes());
     let v = verify_signatures(&out, &Limits::default()).unwrap();
     assert_eq!(statuses(&v), [SignatureStatus::ValidUntrusted]);
+}
+
+/// 異体字の名前は元の字形で署名でき、絵文字は理由の分かる失敗にする。
+#[test]
+fn signature_name_with_variation_selector_and_missing_glyph() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let pdf = fx::text_en();
+    let sign = |name| {
+        let mut req = request(&made, None);
+        req.signer_name = name;
+        req.appearance_font =
+            Some(include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf").to_vec());
+        sign_pdf(&pdf, req, &Limits::default())
+    };
+    assert!(sign("\u{845B}\u{E0100}").is_ok());
+    assert_eq!(sign("\u{1F600}").unwrap_err(), SignError::NoGlyph);
 }
