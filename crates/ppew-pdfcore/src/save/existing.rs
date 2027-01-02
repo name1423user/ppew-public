@@ -88,7 +88,7 @@ fn default_appearance(da: &[u8]) -> (Option<[f32; 3]>, Option<f32>) {
     (color, size)
 }
 
-fn da_of(doc: &Document, d: &Dictionary) -> (Option<[f32; 3]>, Option<f32>) {
+pub(super) fn da_of(doc: &Document, d: &Dictionary) -> (Option<[f32; 3]>, Option<f32>) {
     get(doc, d, b"DA")
         .and_then(|o| o.as_str().ok())
         .map_or((None, None), default_appearance)
@@ -271,7 +271,7 @@ pub type ViewAnnotations = (Vec<Entry<Annotation>>, Option<Vec<u8>>);
 
 /// [`load_annotations`] と、画面に描くためだけの写し。見た目（`/AP`）の無い注釈は描けないので、写しに
 /// 追記して補う（無ければ `None`）。写しは保存しない。
-/// shortcut: 文字の注釈とスタンプは補わない（字体の埋め込みが要る）。
+/// shortcut: スタンプは補わない。
 pub fn load_annotations_for_view(
     data: &[u8],
     password: Option<&str>,

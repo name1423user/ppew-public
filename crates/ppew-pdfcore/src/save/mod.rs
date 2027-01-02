@@ -1371,12 +1371,20 @@ fn add_appearances(
                 };
                 let rect = [a.rect];
                 let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
-                let Some(spec) = spec_for(a, style, &rect) else {
-                    continue;
-                };
                 let rotate = page_rotation(inc.get_prev_documents(), page);
-                let Ok((_, Some(ap))) = annot_dict(a, &spec, page, rotate) else {
-                    continue;
+                let ap = if a.kind == AnnotationKind::FreeText {
+                    let Ok(Some(ap)) = bare_freetext(inc, dict, a, rotate) else {
+                        continue;
+                    };
+                    ap
+                } else {
+                    let Some(spec) = spec_for(a, style, &rect) else {
+                        continue;
+                    };
+                    let Ok((_, Some(ap))) = annot_dict(a, &spec, page, rotate) else {
+                        continue;
+                    };
+                    ap
                 };
                 let ap = inc.new_document.add_object(ap);
                 let mut d = dict.clone();
@@ -1387,6 +1395,44 @@ fn add_appearances(
         })
         .map_err(SaveError::from)
     })
+}
+
+/// 見た目の無い文字の注釈の、表示用の見た目。枠は変えず、枠の幅で折り返す。中身が空なら `None`。
+fn bare_freetext(
+    inc: &mut IncrementalDocument,
+    dict: &Dictionary,
+    a: &Annotation,
+    rotate: i64,
+) -> Result<Option<Stream>, SaveError> {
+    if a.contents.trim().is_empty() {
+        return Ok(None);
+    }
+    let size = existing::da_of(inc.get_prev_documents(), dict)
+        .1
+        .unwrap_or(FREETEXT_SIZE);
+    // `drawable` は改行も置き換えるので、行ごとに渡す。
+    let lines: Vec<String> = text_lines(&a.contents)
+        .split('\n')
+        .map(|l| font_embed::drawable(FONT, l))
+        .collect();
+    let font = font_embed::embed_subset(FONT, FONT_NAME, &lines.concat())?;
+    let (rect, matrix) = upright(&norm(a.rect), rotate);
+    let text = wrap_lines(&lines.join("\n"), &font, size, rect[2] - rect[0]);
+    let mut st = freetext_appearance(&text, &font, size, &rect, &a.color)?;
+    let type0 = font_embed::add_objects(&mut inc.new_document, &font);
+    if let Ok(Object::Dictionary(res)) = st.dict.get_mut(b"Resources") {
+        res.set("Font", dictionary! { font.resource_name() => type0 });
+    }
+    Ok(Some(with_matrix(st, matrix)))
+}
+
+/// `max`（pt）を超える行を折り返す。
+fn wrap_lines(text: &str, font: &EmbeddedFont, size: f32, max: f32) -> String {
+    text_lines(text)
+        .split('\n')
+        .flat_map(|l| fill::wrap(font, l, size, max))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// モデルの変更（`Model::changes()`）を追記保存で書き出す。変更が無ければ `data` のまま。

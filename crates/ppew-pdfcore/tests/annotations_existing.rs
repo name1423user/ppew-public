@@ -345,3 +345,43 @@ fn annotations_without_appearance_are_drawn_on_a_display_copy_only() {
             .is_none()
     );
 }
+
+/// 注釈 `a` を1つだけ持つ1ページを、表示用の写しで描き、白でない画素の (x, y)（左下が原点）を返す。
+fn ink_of_bare(a: lopdf::Dictionary) -> Vec<(usize, usize)> {
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    let first = doc.get_pages()[&1];
+    let id = doc.add_object(a);
+    let blank = doc.add_object(lopdf::Stream::new(dictionary! {}, Vec::new()));
+    let page = doc.get_dictionary_mut(first).unwrap();
+    page.set("Annots", vec![Object::from(id)]);
+    page.set("Contents", blank);
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    let limits = Limits::default();
+    let copy = load_annotations_for_view(&data, None, &limits)
+        .unwrap()
+        .1
+        .unwrap();
+    let pdf = open_hayro(copy, "", &limits).unwrap();
+    let p = render_page(&pdf, 0, 1.0, &limits).unwrap();
+    let (w, h) = (p.width as usize, p.height as usize);
+    (0..w * h)
+        .filter(|&i| p.rgba[i * 4..i * 4 + 3] != [255, 255, 255])
+        .map(|i| (i % w, h - 1 - i / w))
+        .collect()
+}
+
+#[test]
+fn bare_freetext_is_drawn_and_wraps_at_its_box() {
+    let ink = ink_of_bare(dictionary! { "Type" => "Annot", "Subtype" => "FreeText",
+        "Rect" => vec![100.into(), 400.into(), 160.into(), 500.into()],
+        "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+        "Contents" => Object::string_literal("abcdefghij abcdefghij abcdefghij") });
+    assert!(ink.len() > 100, "{}", ink.len());
+    assert!(
+        ink.iter()
+            .all(|&(x, y)| (99..=161).contains(&x) && (399..=501).contains(&y))
+    );
+    // 2行目より下にも字がある（折り返した）。
+    assert!(ink.iter().any(|&(_, y)| y < 475));
+}

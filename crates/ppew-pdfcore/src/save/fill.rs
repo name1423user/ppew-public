@@ -326,7 +326,7 @@ fn with_size(da: &str, size: f32) -> String {
 }
 
 /// 表示する行を折り返す（幅 `max` に収まるまで。1文字が収まらなくても1文字は置く）。
-fn wrap(font: &EmbeddedFont, line: &str, size: f32, max: f32) -> Vec<String> {
+pub(super) fn wrap(font: &EmbeddedFont, line: &str, size: f32, max: f32) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut w = 0.0;
