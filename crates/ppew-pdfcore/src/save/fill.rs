@@ -147,8 +147,9 @@ fn find(
                 let full = parent
                     .as_ref()
                     .map_or(part.clone(), |p| format!("{p}.{part}"));
+                // 読み側と同じく、大きすぎる欄は飛ばしてほかの欄を書く。
                 if full.len() > opts.max_name_bytes.min(MAX_NAME_BYTES) {
-                    return Err(OpenError::TooLarge(Limit::NameLength).into());
+                    continue;
                 }
                 Some(full)
             }

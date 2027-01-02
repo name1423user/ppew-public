@@ -624,10 +624,17 @@ fn name_length_limit_is_exact() {
         save_form_values(&src, &[(&nm, "A")], FONT, &Limits::default()).map(drop)
     };
     assert!(go(1024).is_ok());
-    assert!(matches!(
-        go(1025),
-        Err(SaveError::Open(OpenError::TooLarge(Limit::NameLength)))
-    ));
+    // 超える欄は読み飛ばすので、その欄へは書けない。
+    assert!(go(1025).is_err());
+    // ほかの普通の欄は書ける。
+    let long = name(1025);
+    let widget = |nm: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({nm}) /Rect [0 0 50 20] >>")
+    };
+    let src = pdf("", "4 0 R 5 0 R", &[widget(&long), widget("ok")]);
+    save_form_values(&src, &[("ok", "A")], FONT, &Limits::default()).unwrap();
+    let info = ppew_pdfcore::form::read_form(&src, &Limits::default()).unwrap();
+    assert_eq!((info.fields.len(), info.too_big), (1, 1));
 }
 
 #[test]

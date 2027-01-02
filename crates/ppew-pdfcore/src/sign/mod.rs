@@ -57,8 +57,12 @@ fn signature_fields(
     doc: &lopdf::Document,
     limits: &Limits,
 ) -> Result<Vec<SignatureFieldInfo>, OpenError> {
-    let v = crate::form::form_info(doc, &crate::form::FormOptions::from_limits(limits))?
-        .signature_fields;
+    let info = crate::form::form_info(doc, &crate::form::FormOptions::from_limits(limits))?;
+    // 読み飛ばした欄が署名かもしれないので、署名の一覧は断る（「署名なし」と言わない）。
+    if info.too_big > 0 {
+        return Err(OpenError::TooLarge(Limit::NameLength));
+    }
+    let v = info.signature_fields;
     if v.len() > limits.max_signatures {
         return Err(OpenError::TooLarge(Limit::Objects));
     }

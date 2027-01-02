@@ -469,3 +469,11 @@ fn form_ui_read_only_value_is_not_drawn_twice() {
     s.info.fields[0].widgets[0].has_appearance = false;
     assert!(!s.keeps_appearance(0, 0, 0, false));
 }
+
+#[test]
+fn form_ui_says_when_a_field_is_too_big_to_read() {
+    let mut s = state(vec![field("a", FieldKind::Text, 0, [0.0; 4])]);
+    assert!(s.banner().is_none());
+    s.info.too_big = 1;
+    assert_eq!(s.banner().map(|b| b.text), Some(BANNER_BIG_FIELD));
+}
