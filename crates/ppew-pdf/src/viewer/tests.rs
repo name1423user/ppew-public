@@ -35,6 +35,7 @@ fn viewer(n: usize) -> Viewer {
         text_lines: Arc::new(|_| Ok(vec![])),
         annotations: Vec::new(),
         annots_too_large: false,
+        annots_cut: false,
     })
 }
 

@@ -557,6 +557,18 @@ fn palette_runs_a_command_while_text_is_being_edited() {
     assert_eq!(app.shapes(), before + 1);
 }
 
+#[test]
+fn palette_bold_applies_to_the_selected_characters_only() {
+    let mut app = App::new("palette-bold");
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    app.keys("end shift-left secondary-k");
+    app.typ("太字");
+    app.keys("enter");
+    let bold: Vec<bool> = app.runs().iter().map(|r| r.props.bold).collect();
+    assert!(bold.contains(&true) && bold.contains(&false), "{bold:?}");
+}
+
 /// ⌘K の行き先は、選んでいる間だけそのスライドを見せ、Esc で戻る。Enter で決まる（UX-04）。
 #[test]
 fn palette_previews_a_slide_and_escape_returns() {
@@ -2370,4 +2382,151 @@ fn buttons_and_fields_are_named_for_screen_readers() {
     s.has(Role::ListBoxOption, "スライド 1");
     a.keys("secondary-f");
     a.spoken().has(Role::TextInput, "検索する文字");
+}
+
+/// 1回押して選んだ表は、Shift+クリックでマスの範囲になる（62）。
+#[test]
+fn shift_click_extends_cells_of_a_table_selected_by_one_click() {
+    let mut app = App::new("cells-shift");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    app.keys("escape escape");
+    let table = app.shapes() - 1;
+    let first = app.inside(table, 0.25, 0.25);
+    let last = app.inside(table, 0.75, 0.75);
+    app.cx.simulate_click(first, Modifiers::default());
+    app.settle();
+    app.cx.simulate_click(last, Modifiers::shift());
+    app.settle();
+    let (selected, cells) = app.doc(|d| (d.selection.shapes.clone(), d.cells));
+    assert_eq!(selected, [table]);
+    assert_eq!(
+        cells.map(|(_, r)| (r.first, r.last)),
+        Some(((0, 0), (1, 1)))
+    );
+}
+
+#[test]
+fn tab_moves_from_find_to_the_replace_field() {
+    let mut app = App::new("replace-tab");
+    app.update(|v, _, cx| v.open_find(true, cx));
+    app.typ("abc");
+    app.keys("tab");
+    app.typ("xyz");
+    let fields = app.read(|v| v.find.as_ref().map(|f| (f.query.clone(), f.with.clone())));
+    assert_eq!(fields, Some(("abc".into(), "xyz".into())));
+}
+
+/// 印を押すと、下の方のコメントまで右の一覧が送られる（79）。
+#[test]
+fn comment_marker_scrolls_the_list_to_that_comment() {
+    let mut app = App::new("comment-scroll");
+    app.update(|v, _, cx| {
+        for i in 0..30 {
+            let Phase::Ready(doc) = &v.phase else {
+                panic!("資料が開いていない");
+            };
+            let op = ppew_slides::comments_panel::insert_op(
+                &doc.presentation,
+                0,
+                &format!("c{i}"),
+                "a",
+                std::time::SystemTime::now(),
+            )
+            .unwrap();
+            v.edit(vec![op], cx);
+        }
+    });
+    app.settle();
+    app.update(|v, _, cx| v.reveal_comment(0, 29, cx));
+    app.settle();
+    let y = app.read(|v| v.comment_scroll.offset().y);
+    assert!(y < px(0.), "{y:?}");
+}
+
+/// コメントの欄は長い文を折り返して下へ伸びる（80）。
+#[test]
+fn long_comment_input_wraps() {
+    let mut app = App::new("comment-wrap");
+    app.update(|v, _, cx| {
+        v.show_comments(cx);
+        v.open_line(super::line::LineTarget::Comment, "", cx);
+    });
+    app.settle();
+    let one = app.find("comment-input").unwrap().size.height;
+    app.typ(&"長いコメント".repeat(8));
+    app.settle();
+    let many = app.find("comment-input").unwrap().size.height;
+    assert!(many > one, "{one:?} {many:?}");
+}
+
+/// ノートの欄は上の境目を引いて広げられる（81）。
+#[test]
+fn notes_pane_can_be_dragged_taller() {
+    let mut app = App::new("notes-resize");
+    // 欄の開け閉めは設定に覚えるので、ほかのテストの後でも開くようにする。
+    app.update(|v, _, cx| {
+        v.notes.show();
+        cx.notify();
+    });
+    app.settle();
+    let from = app.find("notes-resize").unwrap().center();
+    let to = point(from.x, from.y - px(100.));
+    let none = Modifiers::default();
+    app.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    app.cx
+        .simulate_mouse_move(to, Some(MouseButton::Left), none);
+    app.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    app.settle();
+    let h = app.read(|v| v.notes_h);
+    assert!((h - 220.).abs() < 1., "{h}");
+}
+
+/// スライドをつかんで一覧の下の端に置くと、一覧が送られる（85）。
+#[test]
+fn dragging_a_slide_to_the_edge_scrolls_the_list() {
+    let mut app = App::new("slide-autoscroll");
+    app.update(|v, _, cx| {
+        for _ in 0..20 {
+            v.add_slide(None, cx);
+        }
+        v.go(0, cx);
+        v.list_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+    });
+    app.settle();
+    let from = app.find("slide-row-0").unwrap().center();
+    let height = app.cx.update(|w, _| w.viewport_size().height);
+    let to = point(from.x, height - px(10.));
+    let none = Modifiers::default();
+    app.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    for y in [px(20.), to.y - from.y] {
+        app.cx
+            .simulate_mouse_move(point(from.x, from.y + y), Some(MouseButton::Left), none);
+    }
+    app.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    app.settle();
+    let y = app.read(|v| v.list_scroll.0.borrow().base_handle.offset().y);
+    assert!(y < px(0.), "{y:?}");
+    app.cx.simulate_mouse_up(to, MouseButton::Left, none);
+}
+
+/// キーボードだけで図形を選べる（83）。端まで行くと外れて、道具へ移れる。
+#[test]
+fn tab_selects_shapes_one_by_one() {
+    let mut app = App::new("shape-tab");
+    let count = app.shapes();
+    let selected = |app: &App| app.doc(|d| d.selection.shapes.clone());
+    app.update(|v, w, cx| w.focus(&v.focus, cx));
+    app.keys("tab");
+    assert_eq!(selected(&app), [0]);
+    app.keys("tab");
+    assert_eq!(selected(&app), [1]);
+    app.keys("shift-tab");
+    assert_eq!(selected(&app), [0]);
+    for _ in 0..count {
+        app.keys("tab");
+    }
+    assert!(selected(&app).is_empty());
+    assert!(!app.update(|v, w, _| v.focus.is_focused(w)));
 }

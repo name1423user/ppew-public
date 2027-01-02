@@ -3,8 +3,9 @@
 use std::borrow::Cow;
 
 use parley::{
-    Alignment, AlignmentOptions, FontFamily, FontFamilyName, FontStyle, FontWeight, IndentOptions,
-    Layout, LineHeight, PositionedLayoutItem, StyleProperty, TextWrapMode,
+    Affinity, Alignment, AlignmentOptions, Cluster, Cursor, FontFamily, FontFamilyName, FontStyle,
+    FontWeight, IndentOptions, Layout, LineHeight, OverflowWrap, PositionedLayoutItem,
+    StyleProperty, TextWrapMode,
 };
 
 use crate::display_list::{DisplayItem, Glyph, Paint, Point, Size};
@@ -133,6 +134,9 @@ fn family_list(fonts: &mut FontSystem, props: &RunProps) -> FontFamily<'static> 
     ]))
 }
 
+/// 既定のタブ位置の間隔（ポイント）。
+const TAB_STOP: f32 = 72.0;
+
 /// 上付き・下付きの文字の大きさ（PowerPoint の見た目に近い値）。
 const SCRIPT_SCALE: f32 = 2.0 / 3.0;
 
@@ -181,6 +185,7 @@ fn build(
     scale: f32,
     line_height: LineHeight,
     wrap: bool,
+    tabs: &[(usize, f32)],
 ) -> Layout<Ink> {
     let defaults = run_styles(fonts, default, scale);
     let ranged: Vec<_> = runs
@@ -195,6 +200,8 @@ fn build(
         builder.push_default(s);
     }
     builder.push_default(StyleProperty::LineHeight(line_height));
+    // 枠より長い語は途中で折る（PowerPoint と同じ）。表のセルでは隣に隠れない。
+    builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
     if !wrap {
         builder.push_default(StyleProperty::TextWrapMode(TextWrapMode::NoWrap));
     }
@@ -202,6 +209,9 @@ fn build(
         for s in styles {
             builder.push(s, range.clone());
         }
+    }
+    for &(at, extra) in tabs {
+        builder.push(StyleProperty::LetterSpacing(extra), at..at + 1);
     }
     builder.build(text)
 }
@@ -237,7 +247,16 @@ fn paragraph(
     let margin = pt(p.margin_left);
     let indent = pt(p.indent);
     let bullet = label.map(|label| {
-        let mut lay = build(fonts, &label, first_props, &[], scale, line_height, false);
+        let mut lay = build(
+            fonts,
+            &label,
+            first_props,
+            &[],
+            scale,
+            line_height,
+            false,
+            &[],
+        );
         lay.break_all_lines(None);
         let w = lay.width();
         (lay, label, w)
@@ -254,17 +273,39 @@ fn paragraph(
         Some(_) => first_props,
         None => &p.end_props,
     };
-    let mut layout = build(fonts, &text, base, &runs, scale, line_height, wrap);
-    layout.set_text_indent(first_line, IndentOptions::default());
     let align = match p.align {
         Align::Left => Alignment::Left,
         Align::Center => Alignment::Center,
         Align::Right => Alignment::Right,
         Align::Justify => Alignment::Justify,
     };
-    layout.set_alignment(align, AlignmentOptions::default());
     let wrap_w = (inner_w - margin).max(0.0);
-    layout.break_all_lines(Some(wrap_w));
+    // タブは字形が無いと豆腐になるので空白で配置し、次のタブ位置まで字間を足す（バイト位置は変わらない）。
+    let shaped = text.replace('\t', " ");
+    let mut tabs: Vec<(usize, f32)> = Vec::new();
+    let mut pending = text
+        .match_indices('\t')
+        .map(|(i, _)| i)
+        // shortcut: 中央・右揃えと33個目からのタブは、空白1つ分だけ。
+        .filter(|_| matches!(p.align, Align::Left | Align::Justify))
+        .take(32);
+    let layout = loop {
+        let mut layout = build(fonts, &shaped, base, &runs, scale, line_height, wrap, &tabs);
+        layout.set_text_indent(first_line, IndentOptions::default());
+        layout.set_alignment(align, AlignmentOptions::default());
+        layout.break_all_lines(Some(wrap_w));
+        let Some(at) = pending.next() else {
+            break layout;
+        };
+        let x = margin
+            + Cursor::from_byte_index(&layout, at, Affinity::Downstream)
+                .geometry(&layout, 1.0)
+                .x0 as f32;
+        let space = Cluster::from_byte_index(&layout, at).map_or(0.0, |c| c.advance());
+        // shortcut: 段落ごとのタブ位置（`a:tabLst`）は持たず、PowerPoint の既定の1インチ刻み。
+        let stop = ((x / TAB_STOP + 0.001).floor() + 1.0) * TAB_STOP;
+        tabs.push((at, stop - x - space));
+    };
 
     // 中央・右揃えでは、記号も1行目の本文と一緒に寄せる。
     let shift = layout

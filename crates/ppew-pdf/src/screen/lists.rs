@@ -99,15 +99,23 @@ impl PdfApp {
             return body;
         };
         let mut body = body;
-        for (i, r) in rows.iter().enumerate().take(500) {
+        let limit = ui_layout::LIST_STEP * (self.outline_more + 1);
+        for (i, r) in rows.iter().enumerate().take(limit) {
             let row = Self::list_row(("outline-row", i), r.title.clone(), r.indent, false);
             body = body.child(match r.page {
                 Some(p) => row.on_click(cx.listener(move |app, _, _, cx| app.go_to(p, cx))),
                 None => row.text_color(theme::TEXT_MUTED).cursor_default(),
             });
         }
-        match ui_layout::more_note(rows.len(), 500) {
-            Some(n) => body.child(note(n)),
+        match ui_layout::more_note(rows.len(), limit) {
+            Some(n) => body.child(note(n)).child(
+                button::normal("outline-show-more", "さらに表示", APP).on_click(cx.listener(
+                    |app, _, _, cx| {
+                        app.outline_more += 1;
+                        cx.notify();
+                    },
+                )),
+            ),
             None => body,
         }
     }

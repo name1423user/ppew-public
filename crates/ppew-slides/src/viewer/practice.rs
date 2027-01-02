@@ -1,6 +1,8 @@
 //! 練習の記録（UX-06）の画面。練習は発表者ツールで行い（経過時間は AC-039 のもの）、「終わり」の画面まで
 //! 進んだら記録して、発表を閉じた後に予定との差を出す。決まりと保存は `ppew_slides::practice`。
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{Context, Deferred, Window, div, prelude::*, px, relative};
@@ -37,14 +39,79 @@ impl Viewer {
             return;
         };
         let first = showing.show.read(cx).show().slide();
-        let mut recorder = Recorder::new(first, Instant::now());
+        let recorder = Rc::new(RefCell::new(Recorder::new(first, Instant::now())));
+        self.practice_run = Some(recorder.clone());
         let sub = cx.observe(&showing.show, move |v: &mut Self, show, cx| {
             let show = show.read(cx).show();
-            if let Some(record) = recorder.tick(show.slide(), show.ended(), Instant::now()) {
+            let record = recorder
+                .borrow_mut()
+                .tick(show.slide(), show.ended(), Instant::now());
+            if let Some(record) = record {
                 v.save_practice(record, cx);
             }
         });
         showing._subs.push(sub);
+    }
+
+    /// 練習を途中でやめて発表を閉じた: そこまでの時間を残すか聞く（PowerPoint と同じ）。
+    pub(super) fn ask_partial_practice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(recorder) = self.practice_run.take() else {
+            return;
+        };
+        self.practice_ask = recorder.borrow_mut().partial(Instant::now());
+        if self.practice_ask.is_some() {
+            window.focus(&self.over, cx);
+        }
+    }
+
+    pub(super) fn answer_partial_practice(
+        &mut self,
+        keep: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(record) = self.practice_ask.take().filter(|_| keep)
+            && let Some(mut report) = self.load_report()
+            && let Phase::Ready(doc) = &self.phase
+        {
+            // 通らなかった枚の前の記録は残す。
+            for (i, secs) in record {
+                if let Some(s) = doc.presentation.slides.get(i) {
+                    report.log.entry(pr::key(s, i)).or_default().actual = Some(secs);
+                }
+            }
+            self.write_log(&report, cx);
+            self.report = Some(report);
+        }
+        let to = if self.report.is_some() {
+            &self.over
+        } else {
+            &self.focus
+        };
+        window.focus(to, cx);
+        cx.notify();
+    }
+
+    // mutants: untested — GPUI の要素の組み立て
+    pub(super) fn practice_ask_view(&self, cx: &mut Context<Self>) -> Option<Deferred> {
+        self.practice_ask.as_ref()?;
+        let button = |v: &mut Self, keep: bool, w: &mut Window, cx: &mut Context<Self>| {
+            v.answer_partial_practice(keep, w, cx)
+        };
+        let buttons = [
+            button::normal("practice-discard", "残さない", APP)
+                .on_click(cx.listener(move |v, _, w, cx| button(v, false, w, cx))),
+            button::primary("practice-keep", "記録を残す", APP)
+                .on_click(cx.listener(move |v, _, w, cx| button(v, true, w, cx))),
+        ];
+        let esc = cx.listener(move |v: &mut Self, _: &(), w, cx| button(v, false, w, cx));
+        Some(dialog(
+            &self.over,
+            "練習を途中でやめました",
+            div().child("ここまでの時間を記録に残しますか。"),
+            buttons,
+            esc,
+        ))
     }
 
     fn save_practice(&mut self, record: Vec<(usize, u32)>, cx: &mut Context<Self>) {

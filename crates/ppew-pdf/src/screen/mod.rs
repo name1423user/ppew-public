@@ -133,7 +133,15 @@ pub(crate) fn backdrop(card: impl IntoElement) -> Div {
         .justify_center()
         .occlude()
         .bg(rgba(0x00000099))
-        .child(card)
+        // 低い窓では中を送って、下のボタンまで届くようにする。
+        .child(
+            div()
+                .id("dialog-scroll")
+                .max_h_full()
+                .overflow_y_scroll()
+                .py(px(8.0))
+                .child(card),
+        )
 }
 
 impl Render for PdfApp {

@@ -112,6 +112,27 @@ pub fn selected(lines: &[TextLine], sel: &Selection) -> (Vec<[f32; 4]>, String) 
     (rects, text.join("\n"))
 }
 
+/// `p` が選んだ範囲（選んだ字と、引き始め・引き終わりを囲む枠）の中か。
+pub fn in_area(sel: &Selection, rects: &[[f32; 4]], p: [f32; 2]) -> bool {
+    let Some(&first) = rects.first() else {
+        return false;
+    };
+    // 「全部選ぶ」の端は紙の外なので数えない。
+    let ends = [sel.from, sel.to]
+        .into_iter()
+        .filter(|e| e[0] > f32::MIN && e[0] < f32::MAX)
+        .map(|[x, y]| [x, y, x, y]);
+    let a = rects.iter().copied().chain(ends).fold(first, |a, r| {
+        [
+            a[0].min(r[0]),
+            a[1].min(r[1]),
+            a[2].max(r[2]),
+            a[3].max(r[3]),
+        ]
+    });
+    (a[0]..=a[2]).contains(&p[0]) && (a[1]..=a[3]).contains(&p[1])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +167,17 @@ mod tests {
         assert_eq!(selected(&lines, &Selection::all(0)).1, "abcd\nいろは\nxyz");
         assert_eq!(selected(&lines, &Selection::start(0, [21.0, 98.0])).1, "");
         assert_eq!(selected(&[], &Selection::all(0)).1, "");
+    }
+
+    #[test]
+    fn a_cell_margin_inside_the_dragged_area_counts_as_selected() {
+        let rects = [[10., 10., 40., 20.], [100., 30., 130., 40.]];
+        let mut sel = Selection::start(0, [10., 10.]);
+        sel.to = [150., 45.];
+        assert!(in_area(&sel, &rects, [60., 25.]));
+        assert!(in_area(&sel, &rects, [145., 42.]));
+        assert!(!in_area(&sel, &rects, [200., 25.]));
+        assert!(!in_area(&Selection::all(0), &rects, [200., 25.]));
+        assert!(!in_area(&sel, &[], [60., 25.]));
     }
 }

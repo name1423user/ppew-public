@@ -147,8 +147,9 @@ fn find(
                 let full = parent
                     .as_ref()
                     .map_or(part.clone(), |p| format!("{p}.{part}"));
+                // 読み側と同じく、大きすぎる欄は飛ばしてほかの欄を書く。
                 if full.len() > opts.max_name_bytes.min(MAX_NAME_BYTES) {
-                    return Err(OpenError::TooLarge(Limit::NameLength).into());
+                    continue;
                 }
                 Some(full)
             }
@@ -326,7 +327,7 @@ fn with_size(da: &str, size: f32) -> String {
 }
 
 /// 表示する行を折り返す（幅 `max` に収まるまで。1文字が収まらなくても1文字は置く）。
-fn wrap(font: &EmbeddedFont, line: &str, size: f32, max: f32) -> Vec<String> {
+pub(super) fn wrap(font: &EmbeddedFont, line: &str, size: f32, max: f32) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut w = 0.0;
@@ -568,9 +569,14 @@ fn fill_sized(
                 } else {
                     one.clone()
                 };
-                chars.push_str(&shown);
-                let lines: Vec<(String, bool)> =
-                    shown.split('\n').map(|s| (s.to_string(), false)).collect();
+                // フォントに無い字（異体字など）があっても値は保存し、見た目だけ置き換える。
+                let lines: Vec<(String, bool)> = shown
+                    .split('\n')
+                    .map(|s| (font_embed::drawable(font, s), false))
+                    .collect();
+                for (s, _) in &lines {
+                    chars.push_str(s);
+                }
                 Plan {
                     v: Some(encode_text(&one)),
                     w: (0..n).map(|i| (i, None, Some(lines.clone()))).collect(),

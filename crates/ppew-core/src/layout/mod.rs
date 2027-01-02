@@ -303,7 +303,18 @@ impl Builder {
                 // 影は自分で図形の変換を積むので、図形の変換より先に出す。
                 if let (Some(sh), true) = (&g.shadow, filled || g.line.is_some()) {
                     let w = g.line.as_ref().map_or(0.0, |l| self.unscaled(pt(l.width)));
-                    self.shadow(sh, t, path.clone(), filled, w);
+                    // 影の濃さは形の濃さに合わせる（半透明の形の下で影が透けて灰色に見えない）。
+                    let alpha = match (&g.fill, &g.line) {
+                        (Some(Fill::Solid(c)), _) if filled => c.a,
+                        (Some(Fill::LinearGradient { stops, .. }), _) if filled => {
+                            stops.iter().map(|(_, c)| c.a).max().unwrap_or(255)
+                        }
+                        (_, Some(l)) if !filled => l.color.a,
+                        _ => 255,
+                    };
+                    let mut sh = *sh;
+                    sh.color.a = (u16::from(sh.color.a) * u16::from(alpha) / 255) as u8;
+                    self.shadow(&sh, t, path.clone(), filled, w);
                 }
                 self.push(DisplayItem::PushTransform(shape_affine(t, true)));
                 if let (Some(fill), false) = (&g.fill, is_line) {
@@ -346,7 +357,7 @@ impl Builder {
                     self.shadow(sh, t, geometry::rect(size.width, size.height), true, 0.0);
                 }
                 self.push(DisplayItem::PushTransform(shape_affine(t, true)));
-                let image = self.image(&p.image.data);
+                let image = self.image(p.shown.as_ref().unwrap_or(&p.image.data));
                 let [l, top, r, btm] = p.crop.map(|v| v as f32 / 100_000.0);
                 let full = Size {
                     width: size.width / (1.0 - l - r).max(0.001),
@@ -371,6 +382,9 @@ impl Builder {
                 }
                 if cropped {
                     self.push(DisplayItem::Pop);
+                }
+                if let Some(line) = &p.line {
+                    self.line(geometry::rect(size.width, size.height), line);
                 }
                 if let Some(m) = &p.media {
                     self.media_overlay(fonts, m, !p.image.data.is_empty(), size);

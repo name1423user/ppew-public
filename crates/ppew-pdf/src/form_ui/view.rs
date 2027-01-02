@@ -15,6 +15,17 @@ use ppew_ui::theme;
 use super::Reject;
 use crate::{Field, PdfApp, State, page_geom, reader_mode, view_mode};
 
+/// カーソルの行が見えるように送る量。`top` はいま見えている欄の上から行の上まで。
+fn follow(scroll: f32, top: f32, line: f32, view: f32) -> f32 {
+    // 下へはみ出たら下の端に、上へ隠れたら上の端に合わせる。行が欄より高いときは上を優先する。
+    let by = if top < 0.0 {
+        top
+    } else {
+        (top + line - view).max(0.0).min(top)
+    };
+    (scroll + by).max(0.0)
+}
+
 /// 欄の中の1行の高さ。1行の欄は枠の内側いっぱい（保存の見た目と同じ上下の中央）、複数行は字の 1.2 倍。
 fn line_px(multiline: bool, font: f32, box_h: f32) -> f32 {
     if multiline {
@@ -59,6 +70,7 @@ impl PdfApp {
                     app.annot.model.fields = app.form.model_fields();
                 }
                 app.form.too_large = annots || fields;
+                app.form.annots_cut = matches!(&app.state, State::Ready(v) if v.doc.annots_cut);
                 cx.notify();
             });
         })
@@ -87,7 +99,7 @@ impl PdfApp {
             // 「保存しました」などが残ると、未保存の案内が隠れる。
             self.form_flush();
             if self.form.value(i) != before {
-                self.annot.status = None;
+                self.annot.status = self.form.glyph_note(i);
             }
         }
         self.field = Field::None;
@@ -98,6 +110,8 @@ impl PdfApp {
         // 欄に入ったら注釈の選びは外す（矢印・Delete が注釈に効かないように）。
         self.annot.selected = None;
         self.form.edit = LineInput::new(self.form.shown(i));
+        self.form.scroll.set(0.0);
+        self.form.edit.max_chars = self.form.info.fields.get(i).and_then(|f| f.max_len);
         self.field = Field::Form;
     }
 
@@ -180,7 +194,7 @@ impl PdfApp {
         let r = self.form.pick_choice(i, export, mode);
         self.form_report(r);
         if r.is_ok() {
-            self.annot.status = self.form.choice_note(i);
+            self.annot.status = self.form.glyph_note(i);
         }
         self.form.open_choice = None;
         cx.notify();
@@ -206,7 +220,7 @@ impl PdfApp {
             return false;
         }
         self.form_flush();
-        self.annot.status = self.form.choice_note(i);
+        self.annot.status = self.form.glyph_note(i);
         cx.notify();
         true
     }
@@ -328,7 +342,8 @@ impl PdfApp {
                 let value = self.form.value(i);
                 // 記入した欄・変えた欄は下の見た目を隠す（保存前の古い見た目が重ならないように）。
                 let editing = active && self.field == Field::Form && f.kind == FieldKind::Text;
-                let original = !editing && self.form.keeps_appearance(i, wi, geom.rotation);
+                let original =
+                    !editing && self.form.keeps_appearance(i, wi, geom.rotation, editable);
                 let solid = !original
                     && (super::is_filled(value) || self.form.values.contains_key(&f.name));
                 let tint = !self.form.plain;
@@ -373,7 +388,8 @@ impl PdfApp {
                         .border_1()
                         .border_color(if active {
                             APP.accent
-                        } else if tint {
+                        } else if tint || solid {
+                            // 記入した欄は白で下の見た目を隠すので、枠を描き直す。
                             gpui::rgba(0x00000033)
                         } else {
                             gpui::rgba(0x00000000)
@@ -392,7 +408,7 @@ impl PdfApp {
                         );
                 cell = match f.kind {
                     FieldKind::Text if editing => cell.child(self.form_edit_view(cx)),
-                    FieldKind::Text | FieldKind::Choice if original => cell,
+                    _ if original => cell,
                     FieldKind::Text => cell.px_1().child(SharedString::from(self.form.shown(i))),
                     FieldKind::Check => cell
                         .flex()
@@ -486,8 +502,16 @@ impl PdfApp {
             .and_then(|i| self.form.info.fields.get(i))
             .is_some_and(|f| f.multiline);
         // 複数行は横並びにすると行が崩れるので、カーソルの印を文に差し込む。
+        let mut caret = None;
         let field = if multi {
-            div().child(with_caret(input, APP.tint))
+            let text = with_caret(input, APP.tint);
+            caret = Some((
+                text.layout().clone(),
+                input.cursor(),
+                self.form.scroll.clone(),
+            ));
+            let scroll = self.form.scroll.get();
+            div().child(div().relative().top(px(-scroll)).child(text))
         } else {
             let (before, after) = halves(input, APP.tint);
             div()
@@ -500,16 +524,42 @@ impl PdfApp {
             canvas(
                 move |b, _, _| cell.set(Some(b)),
                 move |bounds, (), window, cx| {
-                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    let app = entity.clone();
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                    // 文字の配置が決まった後なので、次の描画でカーソルの行まで送る。
+                    if let Some((layout, at, scroll)) = &caret
+                        && let Some(pos) = layout.position_for_index(*at)
+                    {
+                        let next = follow(
+                            scroll.get(),
+                            f32::from(pos.y - bounds.top()),
+                            f32::from(layout.line_height()),
+                            f32::from(bounds.size.height),
+                        );
+                        if (next - scroll.get()).abs() > 0.5 {
+                            scroll.set(next);
+                            // 描画中は描き直しを頼めないので、後で知らせる。
+                            cx.defer(move |cx| app.update(cx, |_, cx| cx.notify()));
+                        }
+                    }
                 },
             )
             .absolute()
+            .top_0()
+            .left_0()
             .size_full(),
         )
     }
 
     /// 上部の帯（計算・検証は動かない／XFA は記入できない）。
     pub(crate) fn form_banner(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.field == Field::Form
+            && self.form.edit.clipped
+            && let Some(max) = self.form.edit.max_chars
+        {
+            let text = format!("この欄は {max} 文字までです。超えた分は入れていません");
+            return Some(notice::message(notice::Kind::Info, text));
+        }
         let b = self.form.banner()?;
         Some(
             notice::message(notice::Kind::Info, b.text).when(b.closable, |d| {
@@ -528,6 +578,14 @@ impl PdfApp {
 
 #[cfg(test)]
 mod line_tests {
+    #[test]
+    fn the_caret_line_is_scrolled_into_view() {
+        assert_eq!(super::follow(0.0, 10.0, 12.0, 50.0), 0.0);
+        assert_eq!(super::follow(0.0, 60.0, 12.0, 50.0), 22.0);
+        assert_eq!(super::follow(22.0, -12.0, 12.0, 50.0), 10.0);
+        assert_eq!(super::follow(0.0, 5.0, 12.0, 8.0), 5.0);
+    }
+
     #[test]
     fn line_height_follows_the_box() {
         assert_eq!(super::line_px(false, 6.6, 11.0), 9.0);

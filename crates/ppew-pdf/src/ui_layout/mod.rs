@@ -127,6 +127,9 @@ impl SimpleScreen {
     }
 }
 
+/// しおりと注釈の一覧が一度に出す行数。
+pub const LIST_STEP: usize = 500;
+
 /// 一覧の上限を超えた分の案内（超えていなければ None）。
 pub fn more_note(total: usize, shown: usize) -> Option<String> {
     (total > shown).then(|| format!("ほかに {} 件あります", total - shown))

@@ -21,6 +21,8 @@ pub const EXPIRED_TEXT: &str = "この証明書は有効期限が切れていま
 /// 暗号化した PDF の署名・保存で返る `Open(Password)` の文言。
 pub const ENCRYPTED_TEXT: &str = "暗号化した PDF は署名・編集できません";
 pub const FAILED_TEXT: &str = "署名の準備に失敗しました";
+pub const NO_GLYPH_TEXT: &str =
+    "名前か理由に、署名の見た目に描けない字（絵文字など）があります。消すか置き換えてください";
 pub const MASK_MAX: usize = 32;
 /// 覚えておく最近の証明書の数。
 pub const RECENT_MAX: usize = 5;
@@ -302,6 +304,7 @@ pub fn error_text(e: &SignError) -> &'static str {
         SignError::UnsupportedKey => UNSUPPORTED_TEXT,
         SignError::TooLarge(_) => TOO_BIG_TEXT,
         SignError::Open(OpenError::Password) => ENCRYPTED_TEXT,
+        SignError::NoGlyph => NO_GLYPH_TEXT,
         _ => FAILED_TEXT,
     }
 }

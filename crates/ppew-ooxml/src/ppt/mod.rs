@@ -597,6 +597,8 @@ impl Loader<'_> {
                     (i64::from(v) * 100_000 / 65_536) as i32
                 };
                 ShapeKind::Picture(Picture {
+                    shown: None,
+                    line: None,
                     descr: String::new(),
                     image,
                     crop: [c(0x0102), c(0x0100), c(0x0103), c(0x0101)],

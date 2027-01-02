@@ -19,10 +19,11 @@ use lopdf::{Dictionary, IncrementalDocument, Object, Stream, StringFormat, dicti
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::font_embed::{EmbeddedFont, add_objects, embed_subset};
+use crate::font_embed::{EmbeddedFont, add_objects, embed_subset, is_selector};
 use crate::load::{
-    Limit, Limits, OpenError, PasswordError, guard, open_full, open_lopdf, open_lopdf_with_password,
+    Limit, Limits, OpenError, PasswordError, guard, open_fields, open_full, open_lopdf,
 };
+use crate::save::SaveError;
 
 /// 署名欄を列挙する（未署名・署名済みの両方。文書の順）。壊れた参照・循環は読み飛ばす。
 /// 欄の数が `limits.max_signatures` を超えたら `TooLarge(Objects)`、名前・入れ子はフォームの上限。
@@ -31,7 +32,7 @@ pub fn list_signature_fields(
     limits: &Limits,
 ) -> Result<Vec<SignatureFieldInfo>, OpenError> {
     guard(|| {
-        let doc = open_lopdf(data, "", limits)?;
+        let doc = open_fields(data, "", limits)?;
         signature_fields(&doc, limits)
     })
 }
@@ -44,7 +45,8 @@ pub fn list_signature_fields_with_password(
 ) -> Result<Vec<SignatureFieldInfo>, PasswordError> {
     guard(|| {
         Ok((|| {
-            let doc = open_lopdf_with_password(data, password, limits)?;
+            let doc = open_fields(data, &password, limits)
+                .map_err(|e| crate::load::classify(e, &password))?;
             signature_fields(&doc, limits).map_err(PasswordError::Open)
         })())
     })
@@ -55,8 +57,12 @@ fn signature_fields(
     doc: &lopdf::Document,
     limits: &Limits,
 ) -> Result<Vec<SignatureFieldInfo>, OpenError> {
-    let v = crate::form::form_info(doc, &crate::form::FormOptions::from_limits(limits))?
-        .signature_fields;
+    let info = crate::form::form_info(doc, &crate::form::FormOptions::from_limits(limits))?;
+    // 読み飛ばした欄が署名かもしれないので、署名の一覧は断る（「署名なし」と言わない）。
+    if info.too_big > 0 {
+        return Err(OpenError::TooLarge(Limit::NameLength));
+    }
+    let v = info.signature_fields;
     if v.len() > limits.max_signatures {
         return Err(OpenError::TooLarge(Limit::Objects));
     }
@@ -201,6 +207,8 @@ pub enum SignError {
     NoField,
     /// 値が不正（日時・座標）。
     Invalid,
+    /// 見た目の文字に、フォントに無い字がある（字は持たない）。
+    NoGlyph,
     /// 署名が入れ物に収まらない。
     SignatureTooBig,
     /// 追記できない形、または署名の作成に失敗した。
@@ -217,6 +225,7 @@ impl std::fmt::Display for SignError {
             Self::NoPage => "ページがありません",
             Self::NoField => "署名できる署名欄がありません",
             Self::Invalid => "署名の値が正しくありません",
+            Self::NoGlyph => "名前か理由に、同梱のフォントに無い字があります",
             Self::SignatureTooBig => "署名が大きすぎて入りません",
             Self::Unsupported => "このファイルには署名できません",
         })
@@ -566,11 +575,15 @@ fn sign(
     let visible = r > l && tp > b;
     let rect_obj = Object::Array(rect.iter().map(|&v| Object::Real(f64::from(v))).collect());
     let ap = if visible {
-        let lines = appearance_lines(req.signer_name, t, req.reason.as_deref());
+        let mut lines = appearance_lines(req.signer_name, t, req.reason.as_deref());
         let font = match &req.appearance_font {
             Some(ttf) => {
-                let ef = embed_subset(ttf, "PPEWSign", &lines.concat())
-                    .map_err(|_| SignError::Invalid)?;
+                // 異体字の指定は落として元の字を描く。
+                lines.iter_mut().for_each(|l| l.retain(|c| !is_selector(c)));
+                let ef = embed_subset(ttf, "PPEWSign", &lines.concat()).map_err(|e| match e {
+                    SaveError::NoGlyph(_) => SignError::NoGlyph,
+                    _ => SignError::Invalid,
+                })?;
                 let id = add_objects(&mut inc.new_document, &ef);
                 Some((ef, id))
             }

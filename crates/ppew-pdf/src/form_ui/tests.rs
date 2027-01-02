@@ -390,7 +390,7 @@ fn form_ui_clear_takes_more_fields_than_the_history_holds() {
 }
 
 #[test]
-fn form_ui_a_glyph_the_font_lacks_is_refused_when_confirmed() {
+fn form_ui_a_glyph_the_font_lacks_is_accepted_with_a_note() {
     let opt = |e: &str| ChoiceOption {
         export: e.into(),
         label: e.into(),
@@ -401,14 +401,17 @@ fn form_ui_a_glyph_the_font_lacks_is_refused_when_confirmed() {
     let mut combo = list.clone();
     combo.combo = true;
     let mut s = state(vec![field("t", FieldKind::Text, 0, [0.0; 4]), list, combo]);
-    assert!(s.set_text(0, EDIT, "a\u{1F600}").is_err());
+    // 異体字（葛 + U+E0100）も絵文字も値はそのまま持ち、見た目の置き換えを知らせる。
+    assert_eq!(s.set_text(0, EDIT, "\u{845B}\u{E0100}\u{1F600}"), Ok(()));
+    assert_eq!(s.value(0), "\u{845B}\u{E0100}\u{1F600}");
+    assert!(s.glyph_note(0).is_some());
     // 選択欄は値を保存し、見た目の置き換えを知らせる。一覧の欄は全部の選択肢を描く。
     assert_eq!(s.pick_choice(1, "a", EDIT), Ok(()));
-    assert!(s.choice_note(1).is_some());
+    assert!(s.glyph_note(1).is_some());
     assert_eq!(s.pick_choice(2, "a", EDIT), Ok(()));
-    assert!(s.choice_note(2).is_none());
+    assert!(s.glyph_note(2).is_none());
     assert_eq!(s.pick_choice(2, "\u{1F600}", EDIT), Ok(()));
-    assert!(s.choice_note(2).is_some());
+    assert!(s.glyph_note(2).is_some());
     assert_eq!(s.set_text(0, EDIT, "あ\nい"), Ok(()));
 }
 
@@ -434,12 +437,43 @@ fn form_ui_rotated_unchanged_field_keeps_the_page_appearance() {
     f.widgets[0].rotation = 90;
     f.widgets[0].has_appearance = true;
     let mut s = state(vec![f]);
-    assert!(s.keeps_appearance(0, 0, 0));
+    assert!(s.keeps_appearance(0, 0, 0, true));
     // 回転したページで欄も同じだけ回っていれば、画面では横書き。
-    assert!(!s.keeps_appearance(0, 0, 90));
+    assert!(!s.keeps_appearance(0, 0, 90, true));
     s.info.fields[0].widgets[0].has_appearance = false;
-    assert!(!s.keeps_appearance(0, 0, 0));
+    assert!(!s.keeps_appearance(0, 0, 0, true));
     s.info.fields[0].widgets[0].has_appearance = true;
     assert_eq!(s.set_text(0, EDIT, "w"), Ok(()));
-    assert!(!s.keeps_appearance(0, 0, 0));
+    assert!(!s.keeps_appearance(0, 0, 0, true));
+}
+
+#[test]
+fn form_ui_an_over_limit_value_can_be_left_unchanged() {
+    let mut f = field("t", FieldKind::Text, 0, [0.0; 4]);
+    f.max_len = Some(2);
+    f.value = "abc".into();
+    let mut s = state(vec![f]);
+    assert_eq!(s.set_text(0, EDIT, "abc"), Ok(()));
+    assert_eq!(s.set_text(0, EDIT, "abcd"), Err(Reject::TooLong));
+}
+
+#[test]
+fn form_ui_read_only_value_is_not_drawn_twice() {
+    let mut f = field("ro", FieldKind::Text, 0, [0.0; 4]);
+    f.read_only = true;
+    f.value = "12,800 yen".into();
+    f.widgets[0].has_appearance = true;
+    let mut s = state(vec![f]);
+    assert!(s.keeps_appearance(0, 0, 0, false));
+    // 見た目の無い欄は、値を重ねて出す。
+    s.info.fields[0].widgets[0].has_appearance = false;
+    assert!(!s.keeps_appearance(0, 0, 0, false));
+}
+
+#[test]
+fn form_ui_says_when_a_field_is_too_big_to_read() {
+    let mut s = state(vec![field("a", FieldKind::Text, 0, [0.0; 4])]);
+    assert!(s.banner().is_none());
+    s.info.too_big = 1;
+    assert_eq!(s.banner().map(|b| b.text), Some(BANNER_BIG_FIELD));
 }

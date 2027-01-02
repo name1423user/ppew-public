@@ -154,6 +154,39 @@ mod tests {
     }
 
     #[test]
+    fn tab_moves_to_the_next_inch() {
+        let mut fonts = FontSystem::new();
+        let body = cell("a\tb").text;
+        let size = Size {
+            width: 400.0,
+            height: 40.0,
+        };
+        let laid = layout_text_box(&mut fonts, &body, size);
+        let b = laid.caret(TextPos {
+            paragraph: 0,
+            offset: 2,
+        });
+        // 左の余白 7pt + 1インチ
+        assert!((b.x - 79.0).abs() < 0.5, "{b:?}");
+    }
+
+    #[test]
+    fn long_word_breaks_inside_the_cell() {
+        let mut fonts = FontSystem::new();
+        let body = cell(&"a".repeat(80)).text;
+        let size = Size {
+            width: 100.0,
+            height: 30.0,
+        };
+        let laid = layout_text_box(&mut fonts, &body, size);
+        let end = laid.caret(TextPos {
+            paragraph: 0,
+            offset: 80,
+        });
+        assert!(end.x <= 100.0 && end.y > 20.0, "{end:?}");
+    }
+
+    #[test]
     fn table_cell_hit_test() {
         let t = table();
         let at = |x, y| table_cell_at(&t, Point { x, y });

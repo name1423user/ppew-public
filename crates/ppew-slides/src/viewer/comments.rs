@@ -207,9 +207,19 @@ impl Viewer {
     }
 
     /// 印を押した: 一覧に移り、該当を強調する。
-    fn reveal_comment(&mut self, slide: usize, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn reveal_comment(&mut self, slide: usize, index: usize, cx: &mut Context<Self>) {
         self.comment_focus.reveal(slide, index);
         self.show_comments(cx);
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        // 一覧の子は見出しの次から行が並ぶ。
+        if let Some(at) = cm::rows(doc.slide())
+            .iter()
+            .position(|r| r.depth == 0 && r.index == index)
+        {
+            self.comment_scroll.scroll_to_top_of_item(at + 1);
+        }
     }
 
     /// ⌘K「コメント一覧を開く」: 右の欄の「コメント」を出す（狭い幅でも開く）。

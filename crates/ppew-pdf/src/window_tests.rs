@@ -1313,15 +1313,13 @@ fn limited_form(name: &str) -> Win<PdfApp> {
 }
 
 #[test]
-fn window_form_over_limit_keeps_the_typed_text() {
+fn window_form_typing_stops_at_the_limit_and_the_field_can_be_left() {
     let mut win = limited_form("form-limit");
     let at = on_page(&win, 100., 160.);
     double_click(&mut win, at);
     win.typ("abcd");
-    win.keys("tab");
-    assert!(win.read(|v| v.field == crate::Field::Form && v.form.edit.text() == "abcd"));
-    assert!(win.read(|v| v.annot.status.is_some()));
-    win.keys("backspace enter");
+    assert!(win.read(|v| v.form.edit.text() == "abc" && v.form.edit.clipped));
+    win.keys("enter");
     assert!(win.read(|v| v.field == crate::Field::None && v.form.value(0) == "abc"));
     // Esc は打ちかけを捨てる。
     double_click(&mut win, at);
@@ -1793,4 +1791,170 @@ fn window_buttons_and_fields_are_named_for_screen_readers() {
     s.has(Role::TextInput, "ページ番号");
     win.keys("secondary-f");
     win.spoken().has(Role::TextInput, "検索語");
+}
+
+#[test]
+fn window_form_multiline_field_follows_the_caret() {
+    let path = desk("form-scroll").join("f.pdf");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (a) /Rect [20 190 200 220] /DA (/Helv 10 Tf 0 g) >>".to_string(),
+    ]);
+    std::fs::write(&path, pdf).unwrap();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    let at = on_page(&win, 100., 95.);
+    double_click(&mut win, at);
+    win.typ("a");
+    for _ in 0..6 {
+        win.keys("enter");
+        win.typ("b");
+    }
+    let s = win.read(|v| {
+        (
+            v.field == crate::Field::Form,
+            v.form.edit.text().to_string(),
+            v.form.edit.cursor(),
+            v.form.scroll.get(),
+        )
+    });
+    assert!(s.3 > 0.0, "{s:?}");
+}
+
+#[test]
+fn window_sign_dialog_buttons_are_reachable_in_a_low_window() {
+    let path = desk("sign-low").join("a.pdf");
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let mut win = Win::open(900., 373., move |_, cx| PdfApp::new(Some(path), cx));
+    win.update(|v, window, cx| v.sign_start(window, cx));
+    let middle = gpui::point(gpui::px(450.), gpui::px(186.));
+    win.cx.simulate_event(gpui::ScrollEvent {
+        position: middle,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        ..Default::default()
+    });
+    win.settle();
+    win.press("sign-cancel");
+    assert!(win.read(|v| v.sign.is_none()));
+}
+
+#[test]
+fn window_page_tools_wrap_in_a_narrow_window() {
+    let path = desk("page-narrow").join("a.pdf");
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let mut win = Win::open(900., 700., move |_, cx| PdfApp::new(Some(path), cx));
+    win.press("tab-page");
+    win.press("page-split");
+    assert!(win.shown("merge-run"));
+    win.keys("escape");
+    win.press("page-merge");
+}
+
+#[test]
+fn window_search_list_follows_the_current_hit() {
+    let (mut win, _dir) = opened("hitlist");
+    win.keys("secondary-f");
+    win.update(|v, _, cx| {
+        v.search.hits = (0..50)
+            .map(|_| ppew_pdfcore::search::SearchHit {
+                page: 0,
+                line: "abc".into(),
+                start: 0,
+                end: 1,
+                x0: 0.,
+                y0: 0.,
+                x1: 1.,
+                y1: 1.,
+            })
+            .collect();
+        v.search.current = Some(0);
+        cx.notify();
+    });
+    win.settle();
+    let top = win.find("hit-row-0").unwrap().origin.y;
+    win.update(|v, _, cx| {
+        v.search.current = Some(40);
+        cx.notify();
+    });
+    win.settle();
+    let row = win.find("hit-row-40").unwrap().origin.y;
+    assert!(row >= top && row < top + gpui::px(240.), "{row:?} {top:?}");
+}
+
+#[test]
+fn window_annotation_list_rows_stay_put_when_pressed() {
+    let (mut win, _dir) = opened("annot-still");
+    win.press("toggle-right");
+    let area = win.read(|v| v.canvas_bounds.get()).unwrap();
+    let at =
+        |dx: f32, y: f32| gpui::point(area.center().x + gpui::px(dx), area.origin.y + gpui::px(y));
+    for dx in [-18., 2.] {
+        if win.read(|v| v.annot.tool != Some(Tool::Square)) {
+            win.press(&format!("annot-tool-{}", Tool::Square as usize));
+        }
+        win.drag(at(dx, 17.), at(dx + 12., 27.));
+    }
+    win.press("tool-select");
+    assert_eq!(win.read(|v| v.annot.model.annotations.len()), 2);
+    win.update(|v, _, cx| {
+        v.annot.selected = None;
+        cx.notify();
+    });
+    win.settle();
+    let before = win.find("ann-row-1").unwrap();
+    win.press("ann-row-1");
+    assert_eq!(win.read(|v| v.annot.selected), Some(1));
+    assert_eq!(win.find("ann-row-1").unwrap(), before);
+}
+
+#[test]
+fn window_merge_arrow_pressed_twice_keeps_moving_that_file() {
+    let (mut win, _dir) = opened("merge-twice");
+    win.update(|v, window, cx| v.merge_open(window, cx));
+    let files = |v: &PdfApp| match v.merge.as_ref().map(|d| &d.kind) {
+        Some(crate::merge_dialog::Kind::Merge { files, .. }) => files.clone(),
+        _ => Vec::new(),
+    };
+    win.update(|v, _, cx| {
+        if let Some(d) = v.merge.as_mut()
+            && let crate::merge_dialog::Kind::Merge { files, .. } = &mut d.kind
+        {
+            files.extend([PathBuf::from("/x/b.pdf"), PathBuf::from("/x/c.pdf")]);
+        }
+        cx.notify();
+    });
+    win.settle();
+    let first = win.read(files)[0].clone();
+    let at = win.find("merge-down-0").unwrap().center();
+    win.press_at(at);
+    win.press_at(at);
+    assert_eq!(win.read(files)[2], first);
+}
+
+#[test]
+fn window_outline_list_shows_more_than_500() {
+    let (mut win, _dir) = opened("outline-more");
+    win.press("toggle-left");
+    win.update(|v, _, cx| {
+        v.tab = crate::ui_layout::LeftTab::Outline;
+        v.outline = crate::navigation::OutlineState::Ready(
+            (0..501)
+                .map(|i| crate::navigation::OutlineRow {
+                    title: format!("{i}"),
+                    page: Some(0),
+                    indent: 0.,
+                })
+                .collect(),
+        );
+        cx.notify();
+    });
+    win.settle();
+    assert!(!win.shown("outline-row-500"));
+    win.update(|v, _, cx| {
+        v.outline_more += 1;
+        cx.notify();
+    });
+    win.settle();
+    assert!(win.find("outline-row-500").is_some());
 }

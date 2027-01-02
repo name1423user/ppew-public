@@ -31,6 +31,21 @@ fn last_effect_target(
 }
 
 impl Viewer {
+    /// 一覧の行を押した: 開け閉めし、どの図形の動きか分かるようにその図形を選ぶ。
+    pub(super) fn press_animation_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.anim_open = (self.anim_open != Some(index)).then_some(index);
+        if self.editing() {
+            self.exit_text(cx);
+        }
+        if let Phase::Ready(doc) = &mut self.phase
+            && let Some(at) = doc.slide().and_then(|s| ap::shape_position(s, index))
+        {
+            doc.selection.shapes = vec![at];
+            doc.cells = None;
+        }
+        cx.notify();
+    }
+
     // mutants: untested — GPUI の Context が要る転送だけ（Op は animation_panel の純関数でテスト済み）
     pub(super) fn add_animation(
         &mut self,
@@ -196,6 +211,14 @@ mod tests {
         assert_eq!(shape_id_of(Some(&s), PanelKind::Slide), None);
         assert_eq!(shape_id_of(Some(&s), PanelKind::Multi), None);
         assert_eq!(shape_id_of(None, PanelKind::Shape(0)), None);
+    }
+
+    #[test]
+    fn animation_row_points_at_its_shape() {
+        let s = slide();
+        assert_eq!(ap::shape_position(&s, 0), Some(1));
+        assert_eq!(ap::shape_position(&s, 1), Some(0));
+        assert_eq!(ap::shape_position(&s, 3), None);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! 入力欄は1つだけ同時に開く（`Viewer::line`）。打った文字と IME は `Viewer` の入力の経路
 //! （`EntityInputHandler`、`text.rs`）から、開いている入力欄へ回す。中身の決まりは `ui::line_input`。
 
-use ppew_ui::line_input::halves;
+use ppew_ui::line_input::{halves, with_caret};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -64,8 +64,8 @@ pub(super) struct Line {
 impl Viewer {
     /// 入力欄を開く（文字の編集中なら抜ける）。
     pub(super) fn open_line(&mut self, target: LineTarget, text: &str, cx: &mut Context<Self>) {
-        // 大きさの欄は、選んだ文字に当てるので編集を抜けない。
-        if self.editing() && !matches!(target, LineTarget::Size { .. }) {
+        // 大きさの欄とコマンド検索は、選んだ文字に当てるので編集を抜けない。
+        if self.editing() && !matches!(target, LineTarget::Size { .. } | LineTarget::Palette(_)) {
             self.exit_text(cx);
         }
         // 別の欄に移るときは、打ちかけの数値を当ててから。
@@ -160,6 +160,18 @@ impl Viewer {
             "tab" if matches!(line.target, LineTarget::Field { .. }) => {
                 self.commit_field_and_step(false, event.keystroke.modifiers.shift, cx)
             }
+            // 置換の帯では、Tab / Shift+Tab で検索の欄と置換の欄を行き来する。
+            "tab" if matches!(line.target, LineTarget::Find | LineTarget::Replace) => {
+                let to_with = matches!(line.target, LineTarget::Find);
+                if let Some(f) = self.find.as_ref().filter(|f| f.replacing) {
+                    let (target, text) = if to_with {
+                        (LineTarget::Replace, f.with.clone())
+                    } else {
+                        (LineTarget::Find, f.query.clone())
+                    };
+                    self.open_line(target, &text, cx);
+                }
+            }
             "backspace" => {
                 line.input.backspace();
                 self.line_changed(cx);
@@ -194,7 +206,7 @@ impl Viewer {
                 let chosen = p.chosen().and_then(|i| self.commands.get(i)).cloned();
                 self.close_line(cx);
                 if let Some(entry) = chosen {
-                    self.run_command(entry.command, window, cx);
+                    self.run_from_palette(entry.command, window, cx);
                 }
             }
             LineTarget::Size { .. } => self.commit_size(cx),
@@ -412,6 +424,41 @@ impl Viewer {
                         .child(after),
                 )
             })
+            .child(
+                canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    /// `line_view` の折り返す版（カーソルは文字 │ で挟む）。
+    pub(super) fn wrapped_line_view(&self, placeholder: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let Some(line) = &self.line else {
+            return div();
+        };
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        let cell = line.bounds.clone();
+        let shown = if line.input.text().is_empty() {
+            div()
+                .text_color(theme::TEXT_MUTED)
+                .child(format!("\u{2502}{placeholder}"))
+        } else {
+            div()
+                .text_color(theme::TEXT)
+                .child(with_caret(&line.input, theme::SLIDES.tint))
+        };
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
+            .child(shown)
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),

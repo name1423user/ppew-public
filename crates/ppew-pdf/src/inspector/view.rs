@@ -13,9 +13,6 @@ use crate::annotate_ui::{self, Prop};
 use crate::screen::{self, APP, ToolTab, note, tool_icon};
 use crate::{Field, PdfApp, State, ui_layout, view_mode};
 
-/// 一覧に出す件数の上限。
-const LIST_MAX: usize = 500;
-
 fn progress_section(done: usize, all: usize) -> Div {
     let rest = if done < all {
         format!("あと{}欄", all - done)
@@ -219,7 +216,8 @@ impl PdfApp {
                     .font_weight(FontWeight::BOLD),
             );
         let total = ids.len();
-        for i in ids.into_iter().take(LIST_MAX) {
+        let limit = ui_layout::LIST_STEP * (self.annots_more + 1);
+        for i in ids.into_iter().take(limit) {
             let a = &self.annot.model.annotations[i].value;
             let on = self.annot.selected == Some(i);
             let row: Stateful<Div> = button::button(
@@ -260,7 +258,15 @@ impl PdfApp {
             button::normal("ann-summary", "まとめる", APP)
                 .on_click(cx.listener(|app, _, _, cx| app.summary_open(cx)))
         }))
-        .children(ui_layout::more_note(total, LIST_MAX).map(note))
+        .children(ui_layout::more_note(total, limit).map(note))
+        .children((total > limit).then(|| {
+            button::normal("ann-show-more", "さらに表示", APP).on_click(cx.listener(
+                |app, _, _, cx| {
+                    app.annots_more += 1;
+                    cx.notify();
+                },
+            ))
+        }))
     }
 
     /// いま選んでいる物の種類（注釈 > フォームの欄 > ページ）。
@@ -344,14 +350,26 @@ impl PdfApp {
             .min_h_0()
             .overflow_y_scroll()
             .child(body.flex_none());
-        if kind == Kind::Annotation || self.tool_tab == ToolTab::Annot {
-            top = top.child(self.annot_list(cx).flex_none());
-        }
         let (done, all) = self.form.progress();
         if all > 0 && (kind == Kind::Field || self.tool_tab == screen::ToolTab::Form) {
             top = top.child(progress_section(done, all).flex_none());
         }
-        let panel = panel.child(top);
+        // 注釈があるときは一覧を下の決まった場所に置く。上の設定の高さが変わっても、押した行が動かない。
+        let listed = kind == Kind::Annotation || self.tool_tab == ToolTab::Annot;
+        let panel = if listed && !self.annot.listed().is_empty() {
+            panel.child(top.h(px(320.))).child(
+                div()
+                    .id("panel-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.annot_list(cx)),
+            )
+        } else if listed {
+            panel.child(top.child(self.annot_list(cx).flex_none()))
+        } else {
+            panel.child(top)
+        };
         if self.signatures.is_empty() {
             return panel;
         }

@@ -131,6 +131,20 @@ fn shape_name(slide: &Slide, id: u32) -> String {
     }
 }
 
+/// `index` 番目の効果の図形（グループの子なら一番外のグループ）の、スライドでの位置。
+pub fn shape_position(slide: &Slide, index: usize) -> Option<usize> {
+    let id = slide
+        .animation
+        .iter()
+        .flat_map(|s| &s.effects)
+        .nth(index)?
+        .shape_id;
+    slide
+        .shapes
+        .iter()
+        .position(|s| find_shape(std::slice::from_ref(s), id).is_some())
+}
+
 /// 一覧の行（手順の順・手順の中の順）。
 pub fn rows(slide: Option<&Slide>) -> Vec<Row> {
     let Some(slide) = slide else {

@@ -318,7 +318,7 @@ fn annotations_without_appearance_are_drawn_on_a_display_copy_only() {
     doc.save_to(&mut data).unwrap();
 
     let limits = Limits::default();
-    let (list, copy) = load_annotations_for_view(&data, None, &limits).unwrap();
+    let (list, copy, _) = load_annotations_for_view(&data, None, &limits).unwrap();
     assert_eq!(list, load_annotations(&data, &limits).unwrap());
     let copy = copy.unwrap();
     let ink = |d: &[u8]| {
@@ -343,5 +343,163 @@ fn annotations_without_appearance_are_drawn_on_a_display_copy_only() {
             .unwrap()
             .1
             .is_none()
+    );
+}
+
+/// 注釈 `a` を1つだけ持つ1ページを、表示用の写しで描き、白でない画素の (x, y)（左下が原点）を返す。
+fn ink_of_bare(a: lopdf::Dictionary) -> Vec<(usize, usize)> {
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    let first = doc.get_pages()[&1];
+    let id = doc.add_object(a);
+    let blank = doc.add_object(lopdf::Stream::new(dictionary! {}, Vec::new()));
+    let page = doc.get_dictionary_mut(first).unwrap();
+    page.set("Annots", vec![Object::from(id)]);
+    page.set("Contents", blank);
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    let limits = Limits::default();
+    let copy = load_annotations_for_view(&data, None, &limits)
+        .unwrap()
+        .1
+        .unwrap();
+    let pdf = open_hayro(copy, "", &limits).unwrap();
+    let p = render_page(&pdf, 0, 1.0, &limits).unwrap();
+    let (w, h) = (p.width as usize, p.height as usize);
+    (0..w * h)
+        .filter(|&i| p.rgba[i * 4..i * 4 + 3] != [255, 255, 255])
+        .map(|i| (i % w, h - 1 - i / w))
+        .collect()
+}
+
+#[test]
+fn bare_freetext_is_drawn_and_wraps_at_its_box() {
+    let ink = ink_of_bare(dictionary! { "Type" => "Annot", "Subtype" => "FreeText",
+    "Rect" => vec![100.into(), 400.into(), 160.into(), 500.into()],
+    "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+    "Contents" => Object::string_literal("abcdefghij abcdefghij abcdefghij") });
+    assert!(ink.len() > 100, "{}", ink.len());
+    assert!(
+        ink.iter()
+            .all(|&(x, y)| (99..=161).contains(&x) && (399..=501).contains(&y))
+    );
+    // 2行目より下にも字がある（折り返した）。
+    assert!(ink.iter().any(|&(_, y)| y < 475));
+}
+
+#[test]
+fn bare_ink_and_line_are_not_stretched_to_their_rect() {
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    for a in [
+        dictionary! { "Type" => "Annot", "Subtype" => "Ink", "Rect" => n(&[0, 0, 500, 700]),
+        "InkList" => vec![n(&[100, 100, 150, 150])] },
+        dictionary! { "Type" => "Annot", "Subtype" => "Line", "Rect" => n(&[0, 0, 500, 700]),
+        "L" => n(&[100, 100, 150, 150]) },
+    ] {
+        let ink = ink_of_bare(a);
+        assert!(!ink.is_empty());
+        assert!(
+            ink.iter()
+                .all(|&(x, y)| (98..=152).contains(&x) && (98..=152).contains(&y)),
+            "{:?}",
+            ink.first()
+        );
+    }
+}
+
+#[test]
+fn view_says_when_annotations_are_left_unread() {
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let cut = |count: usize| {
+        let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+        let first = doc.get_pages()[&1];
+        let list: Vec<Object> = (0..count)
+            .map(|_| {
+                doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text",
+                "Rect" => n(&[0, 0, 9, 9]) })
+                    .into()
+            })
+            .collect();
+        doc.get_dictionary_mut(first).unwrap().set("Annots", list);
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let (list, _, cut) = load_annotations_for_view(&data, None, &Limits::default()).unwrap();
+        (list.len(), cut)
+    };
+    assert_eq!(cut(4096), (4096, false));
+    assert_eq!(cut(4097), (4096, true));
+}
+
+#[test]
+fn long_notes_and_many_strokes_are_read_and_over_the_limit_is_reported() {
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let read = |a: lopdf::Dictionary| {
+        let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+        let first = doc.get_pages()[&1];
+        let id = doc.add_object(a);
+        let page = doc.get_dictionary_mut(first).unwrap();
+        page.set("Annots", vec![Object::from(id)]);
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let (list, _, cut) = load_annotations_for_view(&data, None, &Limits::default()).unwrap();
+        (list.len(), cut)
+    };
+    let note = |len: usize| {
+        dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => n(&[0, 0, 9, 9]),
+        "Contents" => Object::string_literal("a".repeat(len)) }
+    };
+    assert_eq!(read(note(70_000)), (1, false));
+    assert_eq!(read(note((1 << 20) + 1)), (0, true));
+    let strokes: Vec<Object> = (0..300).map(|_| n(&[1, 1, 2, 2])).collect();
+    assert_eq!(
+        read(dictionary! { "Type" => "Annot", "Subtype" => "Ink",
+        "Rect" => n(&[0, 0, 9, 9]), "InkList" => strokes }),
+        (1, false)
+    );
+}
+
+/// 編集が制限された PDF（追記できない）でも、見た目の無い注釈は画面用の写しに描く。
+#[test]
+fn restricted_documents_still_draw_bare_annotations() {
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    let first = doc.get_pages()[&1];
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let hl = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Highlight",
+    "Rect" => n(&[50, 100, 150, 130]), "C" => n(&[1, 1, 0]) });
+    doc.get_dictionary_mut(first)
+        .unwrap()
+        .set("Annots", vec![Object::from(hl)]);
+    let id = Object::string_literal("0123456789abcdef");
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "owner",
+        user_password: "",
+        key_length: 128,
+        permissions: lopdf::Permissions::PRINTABLE,
+    })
+    .unwrap();
+    doc.encrypt(&state).unwrap();
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+
+    let limits = Limits::default();
+    let (list, copy, _) = load_annotations_for_view(&data, None, &limits).unwrap();
+    assert_eq!(list.len(), 1);
+    let copy = copy.unwrap();
+    // パスワードで開いた文書は、写しも同じパスワードで開く。
+    ppew_pdfcore::load::open_hayro_with_password(copy.clone(), "x".to_owned().into(), &limits)
+        .unwrap();
+    let pdf = open_hayro(copy, "", &limits).unwrap();
+    let p = render_page(&pdf, 0, 1.0, &limits).unwrap();
+    let h = p.height as usize;
+    let drawn = (100..130).flat_map(|y| (50..150).map(move |x| (x, y)));
+    assert!(
+        drawn
+            .filter(|&(x, y): &(usize, usize)| {
+                let at = ((h - 1 - y) * p.width as usize + x) * 4;
+                p.rgba[at..at + 3] != [255, 255, 255]
+            })
+            .count()
+            > 0
     );
 }

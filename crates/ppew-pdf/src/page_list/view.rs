@@ -17,8 +17,8 @@ use ppew_ui::theme;
 
 use super::{
     BUSY_TEXT, DONE_TEXT, EXTRACTED_TEXT, ITEMS, Item, NO_PATH_TEXT, Op, SAVE_FIRST_TEXT,
-    SIGNED_DETAIL, build_with, columns, commit, confirm_text, extract_name, read_pdf, select,
-    targets, thumbs, write_new,
+    SIGNED_DETAIL, build_with, columns, commit, confirm_text, drop_at, extract_name, read_pdf,
+    select, step, targets, thumbs, write_new,
 };
 use crate::screen::ToolTab;
 use crate::{
@@ -160,9 +160,10 @@ impl PdfApp {
         .on_drag(DraggedPage(p), |d, _, _, cx| cx.new(|_| *d))
         .drag_over::<DraggedPage>(|s, _, _, _| s.bg(theme::HOVER))
         .on_drop(cx.listener(move |app, d: &DraggedPage, window, cx| {
-            if d.0 != p {
-                let op = Op::Move { from: d.0, to: p };
-                app.page_run(op, None, window, cx);
+            // 選んだページをつかんだら、選んだ全部を動かす。
+            let from = targets(&app.pages.selected, d.0);
+            if !from.contains(&p) {
+                app.page_run(drop_at(&from, p), None, window, cx);
             }
         }))
         // 外から落とした PDF は、そのページの前に入れる。
@@ -463,15 +464,13 @@ impl PdfApp {
                 degrees: -90,
             },
             Item::Delete => return self.page_confirm_run(Op::Delete(pages), window, cx),
-            Item::Earlier if page == 0 => return self.page_note(FIRST_TEXT, cx),
-            Item::Earlier => Op::Move {
-                from: page,
-                to: page - 1,
+            Item::Earlier => match step(v.page_count(), &pages, false) {
+                Some(op) => op,
+                None => return self.page_note(FIRST_TEXT, cx),
             },
-            Item::Later if page + 1 >= v.page_count() => return self.page_note(LAST_TEXT, cx),
-            Item::Later => Op::Move {
-                from: page,
-                to: page + 1,
+            Item::Later => match step(v.page_count(), &pages, true) {
+                Some(op) => op,
+                None => return self.page_note(LAST_TEXT, cx),
             },
             Item::Blank => Op::Blank {
                 at: after + 1,

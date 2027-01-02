@@ -239,9 +239,9 @@ fn value_err(max: usize) -> Result<FormInfo, OpenError> {
 fn form_values_array_value_total_limit_exact_and_over() {
     assert_eq!(value_err(5).expect("exact").fields[0].value, "ab\ncde");
     // 4 は合計 5 を 1 つ超える。
-    assert!(matches!(value_err(4), Err(OpenError::TooLarge(_))));
+    assert_eq!(value_err(4).expect("skip").too_big, 1);
     // 2 は 1 つ目（長さ 2）はちょうど、2 つ目で大きく超える（== では見逃す）。
-    assert!(matches!(value_err(2), Err(OpenError::TooLarge(_))));
+    assert_eq!(value_err(2).expect("skip").too_big, 1);
 }
 
 fn chain(n: u32) -> Vec<u8> {

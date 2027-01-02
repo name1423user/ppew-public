@@ -11,7 +11,7 @@ use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream,
 use super::{
     Annotation, AnnotationKind, FONT, FONT_NAME, FREETEXT_SIZE, Geometry, LineEnding,
     MAX_INK_POINTS, MAX_INK_STROKES, MAX_MARKUP_LINES, STAMP_NAMES, SaveError, ShapeStyle, Spec,
-    annot_dict, form, gs_resources, norm, page_rotation, reals, spec_for, text,
+    annot_dict, form, gs_resources, norm, page_box, page_rotation, reals, spec_for, text,
 };
 use crate::font_embed;
 use crate::load::{Limits, guard, open_fields, save_error};
@@ -24,6 +24,8 @@ pub const MAX_LOADED_ANNOTATIONS: usize = 4096;
 pub(super) const OURS: &str = "PPEWMade";
 /// 透明度を重ねた外観の、元の外観を包んだ物の参照。
 pub(crate) const INNER: &str = "PPEWInner";
+/// 読み込む本文の合計の上限（多くの注釈が1つの長い文字列を指しても、メモリを使い切らないように）。
+const MAX_TOTAL_TEXT: usize = 64 << 20;
 /// 隠し・表示しない・読み取り専用・ロックの旗。
 const SKIP_FLAGS: i64 = 2 | 32 | 64 | 128;
 
@@ -88,7 +90,7 @@ fn default_appearance(da: &[u8]) -> (Option<[f32; 3]>, Option<f32>) {
     (color, size)
 }
 
-fn da_of(doc: &Document, d: &Dictionary) -> (Option<[f32; 3]>, Option<f32>) {
+pub(super) fn da_of(doc: &Document, d: &Dictionary) -> (Option<[f32; 3]>, Option<f32>) {
     get(doc, d, b"DA")
         .and_then(|o| o.as_str().ok())
         .map_or((None, None), default_appearance)
@@ -263,15 +265,15 @@ fn annot_refs(doc: &Document, page: ObjectId) -> &[Object] {
 
 /// `data` にある注釈を、編集できる形（`Model::annotations` に入れる値）で返す。順はページ順・`/Annots` の順。
 pub fn load_annotations(data: &[u8], limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
-    entries(&open_fields(data, "", limits)?, limits)
+    Ok(entries(&open_fields(data, "", limits)?, limits)?.0)
 }
 
-/// 画面に出す注釈と、描くための写し（要るときだけ）。
-pub type ViewAnnotations = (Vec<Entry<Annotation>>, Option<Vec<u8>>);
+/// 画面に出す注釈と、描くための写し（要るときだけ）と、読み切れなかった注釈があるか。
+pub type ViewAnnotations = (Vec<Entry<Annotation>>, Option<Vec<u8>>, bool);
 
 /// [`load_annotations`] と、画面に描くためだけの写し。見た目（`/AP`）の無い注釈は描けないので、写しに
 /// 追記して補う（無ければ `None`）。写しは保存しない。
-/// shortcut: 文字の注釈とスタンプは補わない（字体の埋め込みが要る）。
+/// shortcut: スタンプは補わない。
 pub fn load_annotations_for_view(
     data: &[u8],
     password: Option<&str>,
@@ -281,7 +283,7 @@ pub fn load_annotations_for_view(
         Some(p) => open_with_password(data, p, limits)?,
         None => open_fields(data, "", limits)?,
     };
-    let list = entries(&doc, limits)?;
+    let (list, cut) = entries(&doc, limits)?;
     // 追記の側は木しか読まないので、注釈の辞書はここから渡す。
     let missing: Vec<(ObjectId, &Dictionary, &Annotation)> = list
         .iter()
@@ -294,7 +296,7 @@ pub fn load_annotations_for_view(
         // 追記できない形の文書は、そのまま（注釈が見えないだけ）。
         super::add_appearances(data, password, limits, &missing).ok()
     };
-    Ok((list, copy))
+    Ok((list, copy, cut))
 }
 
 fn open_with_password(data: &[u8], password: &str, limits: &Limits) -> Result<Document, SaveError> {
@@ -308,32 +310,62 @@ pub fn load_annotations_with_password(
     password: &str,
     limits: &Limits,
 ) -> Result<Vec<Entry<Annotation>>, SaveError> {
-    entries(&open_with_password(data, password, limits)?, limits)
+    Ok(entries(&open_with_password(data, password, limits)?, limits)?.0)
 }
 
-fn entries(doc: &Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
+/// [`read`] が大きさの上限で読まなかった物か。
+fn too_big(doc: &Document, d: &Dictionary) -> bool {
+    let long = get(doc, d, b"Contents")
+        .and_then(|o| o.as_str().ok())
+        .is_some_and(|b| b.len() > MAX_VALUE_LEN);
+    let ink = get(doc, d, b"InkList")
+        .and_then(|o| o.as_array().ok())
+        .is_some_and(|a| {
+            let points = a
+                .iter()
+                .filter_map(|s| resolve(doc, s).as_array().ok())
+                .map(|s| s.len() / 2);
+            a.len() > MAX_INK_STROKES || points.sum::<usize>() > MAX_INK_POINTS
+        });
+    long || ink
+}
+
+/// (読めた注釈, 上限で読み切れなかった物があるか)。
+fn entries(doc: &Document, limits: &Limits) -> Result<(Vec<Entry<Annotation>>, bool), SaveError> {
     guard(|| {
         let mut out = Vec::new();
+        let (mut text_left, mut skipped) = (MAX_TOTAL_TEXT, false);
         let mut seen = HashSet::new();
         // 同じ配列を多くのページが共有しても、調べる量を抑える。
         let mut budget = limits.max_objects;
         for (page, id) in doc.page_iter().take(limits.max_pages).enumerate() {
             for r in annot_refs(doc, id) {
-                if out.len() >= MAX_LOADED_ANNOTATIONS || budget == 0 {
-                    return Ok(out);
+                if budget == 0 {
+                    return Ok((out, true));
                 }
                 budget -= 1;
                 let Ok(id) = r.as_reference() else { continue };
                 if !seen.insert(id) {
                     continue;
                 }
-                let value = doc.get_dictionary(id).ok().and_then(|d| read(doc, d, page));
+                let Ok(d) = doc.get_dictionary(id) else {
+                    continue;
+                };
+                let value = read(doc, d, page);
+                skipped |= value.is_none() && too_big(doc, d);
                 if let Some(value) = value {
+                    let Some(left) = text_left.checked_sub(value.contents.len()) else {
+                        return Ok((out, true));
+                    };
+                    text_left = left;
+                    if out.len() >= MAX_LOADED_ANNOTATIONS {
+                        return Ok((out, true));
+                    }
                     out.push(Entry::existing(id, value));
                 }
             }
         }
-        Ok(out)
+        Ok((out, skipped))
     })
     .map_err(SaveError::from)
 }
@@ -587,7 +619,7 @@ fn write(
             }
             _ => spec_for(&value, s, &lines).ok_or(SaveError::Unsupported)?,
         };
-        let (made, ap) = annot_dict(&value, &spec, page_id, rotate)?;
+        let (made, ap) = annot_dict(&value, &spec, page_id, rotate, page_box(full, page_id))?;
         for key in [&b"Rect"[..], b"DA", b"DS", OURS.as_bytes()] {
             if let Ok(v) = made.get(key) {
                 d.set(key, v.clone());

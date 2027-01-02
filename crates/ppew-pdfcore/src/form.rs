@@ -132,6 +132,8 @@ pub struct FormInfo {
     pub has_validation: bool,
     /// 読み飛ばした壊れた欄の数。
     pub warnings: usize,
+    /// 名前・値・選択肢が大きすぎて読み飛ばした欄の数。
+    pub too_big: usize,
 }
 
 impl FormInfo {
@@ -281,10 +283,12 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
             info.warnings += 1;
             continue;
         }
+        // 大きすぎる欄はその欄（と子）だけ読み飛ばし、ほかの欄は読む。
         let name = match d.get(b"T").ok().and_then(|t| doc.dereference(t).ok()) {
             Some((_, Object::String(s, _))) => {
                 if s.len() > opts.max_name_bytes {
-                    return Err(OpenError::TooLarge(Limit::NameLength));
+                    info.too_big += 1;
+                    continue;
                 }
                 let part = decode_text(s);
                 let full = match &parent {
@@ -292,7 +296,8 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
                     None => part,
                 };
                 if full.len() > opts.max_name_bytes {
-                    return Err(OpenError::TooLarge(Limit::NameLength));
+                    info.too_big += 1;
+                    continue;
                 }
                 charge(&mut text_left, full.len())?;
                 Some(full)
@@ -391,13 +396,25 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
                 continue;
             }
         };
+        // `Limit::Values` はこの欄だけが大きい。合計の超過（`charge`）はそのまま断る。
+        let texts = text_value(doc, inh.v, opts, &mut text_left).and_then(|v| {
+            let dv = text_value(doc, inh.dv, opts, &mut text_left)?;
+            Ok((v, dv, options(doc, inh.opt, opts, &mut text_left)?))
+        });
+        let (value, default_value, options) = match texts {
+            Err(OpenError::TooLarge(Limit::Values)) => {
+                info.too_big += 1;
+                continue;
+            }
+            other => other?,
+        };
         let mut f = FieldInfo {
             name,
             kind,
             combo,
-            value: text_value(doc, inh.v, opts, &mut text_left)?,
-            default_value: text_value(doc, inh.dv, opts, &mut text_left)?,
-            options: options(doc, inh.opt, opts, &mut text_left)?,
+            value,
+            default_value,
+            options,
             read_only: ff & 1 != 0,
             required: ff & 2 != 0,
             max_len: inh.max_len,
@@ -570,14 +587,14 @@ fn one_text(
     Ok(match doc.dereference(o).ok().map(|(_, o)| o) {
         Some(Object::String(s, _)) => {
             if s.len() > opts.max_value_bytes {
-                return Err(OpenError::TooLarge(Limit::NameLength));
+                return Err(OpenError::TooLarge(Limit::Values));
             }
             charge(left, s.len())?;
             Some(decode_text(s))
         }
         Some(Object::Name(n)) => {
             if n.len() > opts.max_value_bytes {
-                return Err(OpenError::TooLarge(Limit::NameLength));
+                return Err(OpenError::TooLarge(Limit::Values));
             }
             charge(left, n.len())?;
             Some(String::from_utf8_lossy(n).into_owned())
@@ -602,7 +619,7 @@ fn text_value(
             if let Some(s) = one_text(doc, e, opts, left)? {
                 total += s.len();
                 if total > opts.max_value_bytes {
-                    return Err(OpenError::TooLarge(Limit::NameLength));
+                    return Err(OpenError::TooLarge(Limit::Values));
                 }
                 parts.push(s);
             }
@@ -916,15 +933,13 @@ mod acroform {
             max_value_bytes: v,
             ..FormOptions::default()
         };
-        assert!(form_info(&d, &o(4, 4)).is_ok());
-        assert_eq!(
-            form_info(&d, &o(3, 4)),
-            Err(OpenError::TooLarge(Limit::NameLength))
-        );
-        assert_eq!(
-            form_info(&d, &o(4, 3)),
-            Err(OpenError::TooLarge(Limit::NameLength))
-        );
+        let read = |n, v| {
+            let info = form_info(&d, &o(n, v)).expect("ok");
+            (info.fields.len(), info.too_big)
+        };
+        assert_eq!(read(4, 4), (1, 0));
+        assert_eq!(read(3, 4), (0, 1));
+        assert_eq!(read(4, 3), (0, 1));
     }
 
     #[test]
@@ -941,11 +956,8 @@ mod acroform {
             max_name_bytes: n,
             ..FormOptions::default()
         };
-        assert!(form_info(&d, &o(5)).is_ok());
-        assert_eq!(
-            form_info(&d, &o(4)),
-            Err(OpenError::TooLarge(Limit::NameLength))
-        );
+        assert_eq!(form_info(&d, &o(5)).expect("ok").fields.len(), 1);
+        assert_eq!(form_info(&d, &o(4)).expect("ok").too_big, 1);
     }
 
     #[test]
@@ -959,11 +971,8 @@ mod acroform {
             max_options,
             ..FormOptions::default()
         };
-        assert!(form_info(&d, &o(2)).is_ok());
-        assert_eq!(
-            form_info(&d, &o(1)),
-            Err(OpenError::TooLarge(Limit::Values))
-        );
+        assert_eq!(form_info(&d, &o(2)).expect("ok").fields.len(), 1);
+        assert_eq!(form_info(&d, &o(1)).expect("ok").too_big, 1);
     }
 
     #[test]

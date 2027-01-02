@@ -80,9 +80,9 @@ const EXISTS_TEXT: &str = "同じ名前のファイルがあります。別の�
 /// ページ番号はすべて 0 始まり。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
-    /// `from` のページを、結果の `to` 番目に置く。
+    /// `from`（昇順）のページをまとめて、結果の `to` 番目から置く。
     Move {
-        from: usize,
+        from: Vec<usize>,
         to: usize,
     },
     Rotate {
@@ -112,7 +112,7 @@ impl Op {
     /// 終わったあとも選んでおくページ（番号は操作の後のもの）。
     pub fn selected_after(&self) -> Vec<usize> {
         match self {
-            Op::Move { to, .. } => vec![*to],
+            Op::Move { from, to } => (*to..*to + from.len()).collect(),
             Op::Rotate { pages, .. } | Op::Extract(pages) => pages.clone(),
             Op::Delete(_) => Vec::new(),
             Op::Blank { at, .. } | Op::Insert { at, .. } => vec![*at],
@@ -131,14 +131,41 @@ impl Op {
     }
 }
 
-/// `n` ページのうち `from` を `to` 番目へ動かした並び（[`PageDoc::reorder`] の引数）。
-pub fn order(n: usize, from: usize, to: usize) -> Vec<usize> {
-    let mut v: Vec<usize> = (0..n).collect();
-    if from < n && to < n {
-        let p = v.remove(from);
-        v.insert(to, p);
-    }
+/// `n` ページのうち `from` をまとめて `to` 番目から置いた並び（[`PageDoc::reorder`] の引数）。
+pub fn order(n: usize, from: &[usize], to: usize) -> Vec<usize> {
+    let (moved, mut v): (Vec<usize>, Vec<usize>) = (0..n).partition(|p| from.contains(p));
+    let to = to.min(v.len());
+    v.splice(to..to, moved);
     v
+}
+
+/// `from`（昇順）を `onto` のページの位置へ落としたときの行き先。下へは `onto` の後ろ、上へは前。
+pub fn drop_at(from: &[usize], onto: usize) -> Op {
+    let above = from.iter().filter(|&&p| p < onto).count();
+    let down = from.first().is_some_and(|&p| p < onto);
+    Op::Move {
+        from: from.to_vec(),
+        to: onto - above + usize::from(down),
+    }
+}
+
+/// 「前へ移動」（`later` なら後ろへ）。まとめて端にあって動けなければ `None`。
+pub fn step(n: usize, from: &[usize], later: bool) -> Option<Op> {
+    let (&first, &last) = (from.first()?, from.last()?);
+    let end = n.checked_sub(from.len())?;
+    let to = if later {
+        (last + 2).saturating_sub(from.len()).min(end)
+    } else {
+        first.saturating_sub(1)
+    };
+    let op = order(n, from, to);
+    op.iter()
+        .enumerate()
+        .any(|(i, &p)| i != p)
+        .then(|| Op::Move {
+            from: from.to_vec(),
+            to,
+        })
 }
 
 /// 右クリックした `page` の操作の対象。選んだ中なら選んだ全部、外ならその1枚。
@@ -228,7 +255,7 @@ pub fn build_with(data: &[u8], op: &Op, password: Option<&str>) -> Result<Built,
     match op {
         Op::Move { from, to } => {
             let n = doc.page_count();
-            doc.reorder(&order(n, *from, *to)).map_err(text)?;
+            doc.reorder(&order(n, from, *to)).map_err(text)?;
         }
         Op::Rotate { pages, degrees } => doc.rotate(pages, *degrees).map_err(text)?,
         Op::Delete(pages) => doc.delete(pages).map_err(text)?,

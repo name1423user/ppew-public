@@ -165,11 +165,20 @@ impl PdfApp {
         });
         let hit = annotate_ui::hit_test(&self.annot.model.annotations, &geom, page, p)
             .filter(|_| self.edit_mode().allows_edit());
+        // 表のマスの余白のように、字の無い所でも選んだ範囲の中なら出す（注釈の上は注釈が先）。
+        let in_area = self
+            .select
+            .zip(self.selection())
+            .is_some_and(|(s, (q, rects, _))| {
+                q == page && crate::text_select::in_area(&s, &rects, p)
+            });
         let spot = if on_selection {
             Spot::Selection
         } else if let Some(i) = hit {
             self.annot.selected = Some(i);
             Spot::Annotation(i)
+        } else if in_area {
+            Spot::Selection
         } else {
             Spot::Page
         };

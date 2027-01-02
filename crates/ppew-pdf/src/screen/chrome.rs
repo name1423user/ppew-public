@@ -464,6 +464,8 @@ impl PdfApp {
         if !self.edit_mode().allows_edit() {
             return bar.child(text(self.cannot_edit_text(), 12., theme::TEXT_MUTED));
         }
+        // 狭い窓では折り返して、分割と結合まで出す。
+        bar = bar.flex_wrap().h_auto().py(px(6.));
         for (i, (item, label)) in ITEMS.into_iter().enumerate() {
             bar = bar.child(
                 button::normal(("page-op", i), label, APP)
@@ -539,7 +541,7 @@ impl PdfApp {
 
     /// 失敗の帯。次の操作か「閉じる」まで残す。
     pub(super) fn error_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let t = self.print_error.as_deref().or(self.error)?;
+        let t = bar_text(self.error, self.print_error.as_deref())?;
         Some(
             notice::message(notice::Kind::Error, notice::text(t, true))
                 .text_color(theme::ERROR)
@@ -735,5 +737,19 @@ impl PdfApp {
             self.annot.selected = None;
         }
         cx.notify();
+    }
+}
+
+/// 失敗の帯に出す文。保存などの失敗を、前の印刷の失敗より先に出す（印刷は始めるときに両方消す）。
+fn bar_text<'a>(error: Option<&'a str>, print_error: Option<&'a str>) -> Option<&'a str> {
+    error.or(print_error)
+}
+
+#[cfg(test)]
+mod bar_tests {
+    #[test]
+    fn a_new_save_failure_is_not_hidden_by_an_old_print_failure() {
+        assert_eq!(super::bar_text(Some("save"), Some("print")), Some("save"));
+        assert_eq!(super::bar_text(None, Some("print")), Some("print"));
     }
 }
