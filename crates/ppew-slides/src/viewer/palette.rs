@@ -157,6 +157,30 @@ impl Viewer {
         }
     }
 
+    /// コマンド検索で選んだコマンド。開く時に文字の編集を抜けていないので、
+    /// 選んだ文字に効くもの以外はここで抜ける。
+    pub(super) fn run_from_palette(
+        &mut self,
+        cmd: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_text = matches!(
+            cmd,
+            Command::Text(_)
+                | Command::Quick(Quick::Size(_) | Quick::Color(_))
+                | Command::Copy
+                | Command::Cut
+                | Command::Paste
+                | Command::PasteLinked
+        );
+        // 試していた行き先から戻るのは run_command の最初。
+        if self.editing() && !on_text {
+            self.exit_text(cx);
+        }
+        self.run_command(cmd, window, cx);
+    }
+
     /// コマンドを実行する。使えないときは理由を知らせる。
     pub(super) fn run_command(
         &mut self,
@@ -174,18 +198,6 @@ impl Viewer {
             // 使い方の案内で、失敗ではない。
             self.notify(why, false, cx);
             return;
-        }
-        // 選んだ文字に効くもの以外は、文字の編集を抜けてから。
-        let on_text = matches!(
-            cmd,
-            Command::Text(_)
-                | Command::Quick(Quick::Size(_) | Quick::Color(_))
-                | Command::Copy
-                | Command::Cut
-                | Command::Paste
-        );
-        if self.editing() && !on_text {
-            self.exit_text(cx);
         }
         match cmd {
             Command::Quick(q) => self.run_quick(q, window, cx),
@@ -342,7 +354,7 @@ impl Viewer {
             input,
             |v: &mut Self, cmd, window, cx| {
                 v.close_line(cx);
-                v.run_command(cmd, window, cx);
+                v.run_from_palette(cmd, window, cx);
             },
             |v: &mut Self, _, cx| v.close_line(cx),
             cx,

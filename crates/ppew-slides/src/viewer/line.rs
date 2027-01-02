@@ -206,7 +206,7 @@ impl Viewer {
                 let chosen = p.chosen().and_then(|i| self.commands.get(i)).cloned();
                 self.close_line(cx);
                 if let Some(entry) = chosen {
-                    self.run_command(entry.command, window, cx);
+                    self.run_from_palette(entry.command, window, cx);
                 }
             }
             LineTarget::Size { .. } => self.commit_size(cx),
