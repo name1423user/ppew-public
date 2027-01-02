@@ -1,6 +1,7 @@
 //! 紙の余白の印と、押した1件の吹き出し。状態の帯の「変更履歴」のメニュー。決まりは `crate::marks`。
 // mutants: untested — GPUI の要素の組み立て（決まりは marks・comments_ui・revisions_ui・footnotes_ui でテスト済み）
 
+use ppew_wml::model::ProtectionKind;
 use gpui::{Context, FontWeight, Window, div, point, prelude::*, px};
 use ppew_ui::menu::{menu, menu_anchor, menu_anchor_up, menu_row, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
@@ -251,13 +252,17 @@ impl WriterApp {
                         cx,
                         move |v, _, cx| {
                             v.act(cx, |t| {
-                                t.edit_document(|e| e.set_comment_resolved(id, !resolved));
+                                t.permitting(ProtectionKind::Comments, |t| {
+                                    t.edit_document(|e| e.set_comment_resolved(id, !resolved));
+                                });
                             })
                         },
                     ))
                     .child(self.mark_button("cm-del", "削除", cx, move |v, _, cx| {
                         v.act(cx, |t| {
-                            t.edit_document(|e| e.delete_comment(id));
+                            t.permitting(ProtectionKind::Comments, |t| {
+                                    t.edit_document(|e| e.delete_comment(id));
+                                });
                         })
                     }));
             }
@@ -273,12 +278,16 @@ impl WriterApp {
                 actions = actions
                     .child(self.mark_button("rev-acc", "承諾", cx, move |v, _, cx| {
                         v.act(cx, |t| {
-                            t.edit_document(|e| e.accept_revision(id));
+                            if !t.refuse_resolve() {
+                                t.edit_document(|e| e.accept_revision(id));
+                            }
                         })
                     }))
                     .child(self.mark_button("rev-rej", "却下", cx, move |v, _, cx| {
                         v.act(cx, |t| {
-                            t.edit_document(|e| e.reject_revision(id));
+                            if !t.refuse_resolve() {
+                                t.edit_document(|e| e.reject_revision(id));
+                            }
                         })
                     }));
             }

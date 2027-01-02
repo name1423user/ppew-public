@@ -55,6 +55,8 @@ pub struct Document {
     pub mirror_margins: bool,
     /// `settings.xml` の `trackRevisions`（変更履歴の記録がオン）。
     pub track_revisions: bool,
+    /// `settings.xml` の `documentProtection`（効いているもの）。保存は元のまま。
+    pub protection: Option<Protection>,
     /// `settings.xml` の `defaultTabStop`（twip）。無ければ 720。
     pub default_tab_stop: Option<u32>,
     /// 本文の部品名（例 `/word/document.xml`）。
@@ -81,6 +83,25 @@ impl Paragraph {
             .max_by_key(|&(_, i)| i)
             .unwrap_or((&self.source.part, self.source.index))
     }
+}
+
+/// 編集の制限（Word の「編集の制限」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protection {
+    pub kind: ProtectionKind,
+    /// 解除にパスワードが要る（このアプリでは確かめられないので解除できない）。
+    pub password: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectionKind {
+    ReadOnly,
+    /// コメントだけ付けられる。
+    Comments,
+    /// 変更は必ず履歴に残る。
+    Tracked,
+    /// 入力欄だけ記入できる。
+    Forms,
 }
 
 /// 入力欄の中の、直せる段落1つ。`block`・`nth` は元の XML の中の場所。

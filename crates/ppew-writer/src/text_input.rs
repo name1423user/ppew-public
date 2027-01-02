@@ -13,7 +13,8 @@ use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
 use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects, changed_at};
 use ppew_wml::linked::LinkedNumbers;
-use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Run, VertAlign};
+use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Protection, ProtectionKind, Run,
+    VertAlign};
 use ppew_wml::save::SaveCheck;
 use std::sync::Arc;
 
@@ -33,6 +34,8 @@ thread_local! {
     /// 書式つきの写し。画面は1本のスレッドなので、どの窓の文書へも貼れる。
     static CLIP: std::cell::RefCell<Option<Clip>> = const { std::cell::RefCell::new(None) };
 }
+
+pub const PROTECTED: &str = "この文書は編集が制限されているため、この操作はできません";
 
 /// 本文でだけできる操作を、セルの中で断るときの一言。
 pub const IN_CELL: &str = "表のセルの中では使えません";
@@ -167,6 +170,9 @@ pub struct TextInput {
     pub rev: u64,
     /// 変更履歴を記録中なら作成者名（編集のたびに現在時刻で `set_tracking` を呼び直す、WR-M4-2b）。
     track: Option<String>,
+    /// 編集の制限（解除するまで効く）。
+    locked: Option<Protection>,
+    permit: Option<ProtectionKind>,
 }
 
 /// `Edit` に無い操作（スタイル・一覧）をセルの中身に行う。1歩で元に戻る。
@@ -250,13 +256,20 @@ impl TextInput {
             typed_rev: None,
             rev: 0,
             track: None,
+            locked: None,
+            permit: None,
         }
         .resume_tracking()
     }
 
     /// 文書の「変更を記録」がオンなら、開いた時から記録する。
     fn resume_tracking(mut self) -> Self {
-        if self.editor.document().track_revisions {
+        self.locked = self.editor.document().protection;
+        if self.tracking_forced() {
+            // 設定（`trackRevisions`）は書き換えずに、記録だけする。
+            self.track = Some(String::new());
+            self.stamp();
+        } else if self.editor.document().track_revisions {
             self.set_tracking(Some(""));
         }
         self
@@ -265,7 +278,10 @@ impl TextInput {
     /// 変更履歴の記録を始める（`Some(作成者名)`）・止める（`None`）。
     pub fn set_tracking(&mut self, author: Option<&str>) {
         let on = author.is_some();
-        if self.editor.document().track_revisions != on {
+        if !on && self.refuse_resolve() {
+            return;
+        }
+        if !self.tracking_forced() && self.editor.document().track_revisions != on {
             self.editor.set_track_revisions(on);
             self.rev += 1;
         }
@@ -274,6 +290,36 @@ impl TextInput {
             Some(_) => self.stamp(),
             None => self.editor.stop_tracking(),
         }
+    }
+
+    /// 効いている編集の制限。
+    pub fn protection(&self) -> Option<Protection> {
+        self.locked
+    }
+
+    /// 制限を解除する（Word と同じく、パスワードが無いときだけ。ファイルの設定は変えない）。
+    pub fn unprotect(&mut self) {
+        self.locked = self.locked.filter(|p| p.password);
+    }
+
+    fn tracking_forced(&self) -> bool {
+        self.locked.map(|p| p.kind) == Some(ProtectionKind::Tracked)
+    }
+
+    /// 変更の承諾・却下と記録の停止は、記録が強制されている間は断る。
+    pub fn refuse_resolve(&mut self) -> bool {
+        let forced = self.tracking_forced();
+        if forced {
+            self.notice = Some(PROTECTED.to_string());
+        }
+        forced
+    }
+
+    /// 制限 `kind` の下でも許される操作（コメントを付ける・入力欄を記入する）を `f` で行う。
+    pub fn permitting(&mut self, kind: ProtectionKind, f: impl FnOnce(&mut Self)) {
+        let before = self.permit.replace(kind);
+        f(self);
+        self.permit = before;
     }
 
     pub fn is_tracking(&self) -> bool {
@@ -503,6 +549,11 @@ impl TextInput {
         &mut self,
         f: impl FnOnce(&mut Editor, Option<CellAt>) -> Result<(), EditError>,
     ) -> bool {
+        let kind = self.locked.map(|p| p.kind);
+        if kind.is_some_and(|k| k != ProtectionKind::Tracked && self.permit != Some(k)) {
+            self.notice = Some(PROTECTED.to_string());
+            return false;
+        }
         self.stamp();
         match f(&mut self.editor, self.cell) {
             Ok(()) => {
@@ -2608,4 +2659,36 @@ mod tests {
             |b: usize| matches!(&t.blocks()[b], Block::Paragraph(p) if p.numbering.is_some());
         assert!(listed(2) && !listed(3));
     }
+
+    #[test]
+    fn a_protected_document_refuses_edits_until_unprotected() {
+        let mut doc = Document::new_blank();
+        doc.protection = Some(Protection {
+            kind: ProtectionKind::ReadOnly,
+            password: false,
+        });
+        let mut t = TextInput::new(doc, false);
+        t.insert("a");
+        assert_eq!(t.notice.as_deref(), Some(PROTECTED));
+        assert_eq!(t.rev, 0);
+        t.unprotect();
+        t.insert("a");
+        assert_eq!(t.rev, 1);
+    }
+
+    #[test]
+    fn a_tracked_only_protection_records_without_touching_the_setting() {
+        let mut doc = Document::new_blank();
+        doc.protection = Some(Protection {
+            kind: ProtectionKind::Tracked,
+            password: true,
+        });
+        let mut t = TextInput::new(doc, false);
+        assert!(t.is_tracking() && !t.editor().document().track_revisions);
+        t.set_tracking(None);
+        assert!(t.is_tracking());
+        t.unprotect();
+        assert!(t.protection().is_some());
+    }
+
 }

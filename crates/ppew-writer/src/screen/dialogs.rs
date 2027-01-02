@@ -1,6 +1,7 @@
 //! 確認のダイアログと、道具バーの下の通知の帯。
 // mutants: untested — GPUI の要素の組み立て（決まりは external_change・markdown_save・notices・autosave でテスト済み）
 
+use ppew_wml::model::ProtectionKind;
 use gpui::{Context, Deferred, Window, div, prelude::*, px};
 use ppew_ui::dialog::dialog;
 use ppew_ui::notice::{self, Kind};
@@ -237,6 +238,30 @@ impl WriterApp {
                         }
                     })),
             );
+        }
+        if let Some(p) = o.input.protection() {
+            let what = match p.kind {
+                ProtectionKind::ReadOnly => "読み取り専用",
+                ProtectionKind::Comments => "コメントだけ付けられます",
+                ProtectionKind::Tracked => "変更は必ず履歴に残ります",
+                ProtectionKind::Forms => "入力欄の記入だけできます",
+            };
+            let mut bar = notice::message(
+                Kind::Warn,
+                format!("この文書は編集が制限されています（{what}）"),
+            );
+            // パスワード付きは確かめられないので解除のボタンを出さない。
+            if !p.password {
+                bar = bar.child(notice::action("unprotect", "制限を解除", APP).on_click(
+                    cx.listener(|v, _, _, cx| {
+                        if let Some(o) = v.open.as_mut() {
+                            o.input.unprotect();
+                            cx.notify();
+                        }
+                    }),
+                ));
+            }
+            bars.push(bar);
         }
         if let Some(summary) = o.notices.summary().filter(|_| !o.notices_hidden) {
             let more = notice::action("notices-more", "詳しく", APP).on_click(cx.listener(

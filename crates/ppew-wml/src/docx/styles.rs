@@ -185,16 +185,50 @@ pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Num
 pub(super) fn parse_settings(
     xml: &[u8],
     budget: &mut Budget,
-) -> Result<(bool, bool, Option<u32>, bool), LoadError> {
+) -> Result<(bool, bool, Option<u32>, bool, Option<Protection>), LoadError> {
     Ok(
-        parse_tree(xml, budget)?.map_or((false, false, None, false), |r| {
+        parse_tree(xml, budget)?.map_or((false, false, None, false, None), |r| {
             let tab = r.child("defaultTabStop").and_then(|t| u32_attr(t, "val"));
             (
                 r.flag("evenAndOddHeaders"),
                 r.flag("mirrorMargins"),
                 tab,
                 r.flag("trackRevisions"),
+                r.child("documentProtection").and_then(|p| {
+                    let on = matches!(p.attr("enforcement"), Some("1" | "true" | "on"));
+                    let kind = match p.attr("edit")? {
+                        "readOnly" => ProtectionKind::ReadOnly,
+                        "comments" => ProtectionKind::Comments,
+                        "trackedChanges" => ProtectionKind::Tracked,
+                        "forms" => ProtectionKind::Forms,
+                        _ => return None,
+                    };
+                    let password = p.attr("hash").or(p.attr("hashValue")).is_some();
+                    on.then_some(Protection { kind, password })
+                }),
             )
         }),
     )
+}
+
+#[cfg(test)]
+mod protection_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_enforced_restriction_is_read() {
+        let read = |on: &str| {
+            let xml = format!(
+                "<w:settings xmlns:w=\"w\"><w:documentProtection w:edit=\"forms\" w:enforcement=\"{on}\" w:hashValue=\"x\"/></w:settings>"
+            );
+            let mut b = Budget::new(&super::super::XmlLimits::default());
+            parse_settings(xml.as_bytes(), &mut b).unwrap().4
+        };
+        let forms = Protection {
+            kind: ProtectionKind::Forms,
+            password: true,
+        };
+        assert_eq!(read("1"), Some(forms));
+        assert_eq!(read("0"), None);
+    }
 }
