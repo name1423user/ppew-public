@@ -748,6 +748,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn validation_input_message_shows_on_selected_cell() {
+        use crate::sheet_view::Popup;
+        let mut b = book();
+        let c = b.src().used().1 + 2;
+        select(&mut b, (0, c), (0, c));
+        b.dv_new();
+        b.with_dv(|f| {
+            f.set_text(RuleField::DvValue1, "a,b".into());
+            f.set_text(RuleField::DvPromptTitle, "題".into());
+            f.set_text(RuleField::DvPrompt, "本文".into());
+        });
+        assert!(b.dv_save());
+        let want = Some(Popup::Message("題".into(), "本文".into()));
+        assert_eq!(b.popup(), want);
+        b.begin_edit(None);
+        assert_eq!(b.popup(), want);
+        b.cancel_edit();
+        select(&mut b, (1, c), (1, c));
+        assert_eq!(b.popup(), None);
+    }
+
     /// 使用範囲の右の列に、範囲 (0..=2, c) のリストの規則を作る。
     fn list_book(items: &str) -> (Book, usize) {
         let mut b = book();

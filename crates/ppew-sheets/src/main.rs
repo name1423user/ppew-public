@@ -2000,6 +2000,11 @@ fn popup(p: sheet_view::Popup, at: (f32, f32)) -> gpui::Div {
                     .child(n)
             }))
         }
+        sheet_view::Popup::Message(title, text) => el
+            .max_w(px(240.0))
+            .px_2()
+            .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
+            .child(text),
         sheet_view::Popup::Hint(parts) => el.child(div().px_2().flex().children(
             parts.into_iter().map(|(s, bold)| {
                 div()

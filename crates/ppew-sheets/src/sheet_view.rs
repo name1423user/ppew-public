@@ -289,6 +289,8 @@ pub enum Popup {
     Suggest(Vec<&'static str>, usize),
     /// 引数の説明（太字の印つきの断片）。
     Hint(Vec<(String, bool)>),
+    /// 入力規則の入力時のメッセージ（題, 本文）。
+    Message(String, String),
 }
 
 impl CellEdit {
@@ -1203,6 +1205,10 @@ impl Book {
 
     /// 入力中に出す窓（関数の候補が先、無ければ引数の説明）。
     pub fn popup(&self) -> Option<Popup> {
+        self.formula_popup().or_else(|| self.input_message())
+    }
+
+    fn formula_popup(&self) -> Option<Popup> {
         let e = self.edit.as_ref()?;
         if let Some((_, list)) = e.suggestions() {
             let sel = e.menu_sel();
@@ -1223,16 +1229,39 @@ impl Book {
         Some(Popup::Hint(fi::hint_parts(f, i)))
     }
 
-    /// 窓を出す位置（表の左上から）: 編集中のセルの左下。別のシートを見ているときは表の左上。
+    /// 選んだ（編集中の）セルの入力時のメッセージ。候補の一覧やグラフを選んでいる間は出さない。
+    fn input_message(&self) -> Option<Popup> {
+        if self.list_menu.is_some() || self.chart_sel.is_some() {
+            return None;
+        }
+        let (r, c) = match &self.edit {
+            Some(e) if e.sheet != self.active => return None,
+            Some(e) => e.at,
+            None => self.state.sel,
+        };
+        let (row, col) = (i32::try_from(r + 1).ok()?, i32::try_from(c + 1).ok()?);
+        let (_, v) = self
+            .doc
+            .as_ref()?
+            .wb
+            .validation_at(self.active as u32, row, col)?;
+        let shown = v.show_input && !(v.prompt_title.is_empty() && v.prompt.is_empty());
+        shown.then(|| Popup::Message(v.prompt_title.clone(), v.prompt.clone()))
+    }
+
+    /// 窓を出す位置（表の左上から）: 編集中（していなければ選んでいる）セルの左下。
+    /// 別のシートの式を編集しているときは表の左上。
     pub fn popup_at(&self) -> (f32, f32) {
         let fallback = (HDR_W, HDR_H);
-        let Some(e) = self.edit.as_ref().filter(|e| e.sheet == self.active) else {
-            return fallback;
+        let (r, c) = match &self.edit {
+            Some(e) if e.sheet != self.active => return fallback,
+            Some(e) => e.at,
+            None => self.state.sel,
         };
         let (src, fz) = (self.src(), self.panes());
         (
-            self.state.col_x(src, fz, e.at.1),
-            self.state.row_y(src, fz, e.at.0) + src.row_axis().size(e.at.0),
+            self.state.col_x(src, fz, c),
+            self.state.row_y(src, fz, r) + src.row_axis().size(r),
         )
     }
 
