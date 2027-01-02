@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, App, BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollHandle, ScrollStrategy,
-    SharedString, StyleRefinement, Subscription, Task, UniformListScrollHandle, Window, canvas,
-    div, point, prelude::*, px, size,
+    AnyView, App, BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollHandle,
+    ScrollStrategy, SharedString, StyleRefinement, Subscription, Task, UniformListScrollHandle,
+    Window, canvas, div, point, prelude::*, px, size,
 };
 use ppew_core::edit::{CellRange, History, Op};
 use ppew_core::layout::{FontSystem, layout_slide};
@@ -389,6 +389,10 @@ pub struct Viewer {
     shown_zoom: Cell<f32>,
     /// ノート欄（M7-T03）の開け閉めと、ノートの紙を描いた場所。
     notes: ppew_slides::notes_pane::NotesPane,
+    /// ノートの欄の高さ（論理ピクセル。この起動の間だけ覚える）。
+    notes_h: f32,
+    /// 境目を引いている間の、押した所の y と、その時の高さ。
+    notes_drag: Option<(f32, f32)>,
     notes_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// ノート欄のスクロールと、最後に見えるようにしたカーソルの位置。
     notes_scroll: gpui::ScrollHandle,
@@ -513,6 +517,8 @@ impl Viewer {
             center_scroll: ScrollHandle::new(),
             shown_zoom: Cell::new(1.0),
             notes: Default::default(),
+            notes_h: ppew_slides::notes_pane::PANE_H,
+            notes_drag: None,
             notes_bounds: Rc::default(),
             notes_scroll: gpui::ScrollHandle::new(),
             comment_scroll: ScrollHandle::new(),
@@ -1431,7 +1437,18 @@ impl Viewer {
         Some((a.x0, a.y0, a.x1, a.y1))
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((from, height)) = self.notes_drag {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let max = f32::from(window.viewport_size().height) * 0.6;
+                self.notes_h = (height + from - f32::from(event.position.y))
+                    .min(max)
+                    .max(ppew_slides::notes_pane::PANE_H);
+                cx.notify();
+                return;
+            }
+            self.notes_drag = None;
+        }
         if self.text_drag_move(event, cx) {
             return;
         }
@@ -1461,6 +1478,7 @@ impl Viewer {
 
     /// ボタンを離した: 囲んだ図形を選ぶか、動かした結果を1回分として適用する。
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.notes_drag = None;
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };

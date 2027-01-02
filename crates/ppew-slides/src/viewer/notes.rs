@@ -24,8 +24,8 @@ use crate::theme;
 /// 欄の見出しの行の高さ（論理ピクセル）。
 const HEADER_H: f32 = 22.0;
 
-/// 配置したときの状態（スライド・ノート・欄の幅）。
-type NotesKey = (usize, Option<TextBody>, u32);
+/// 配置したときの状態（スライド・ノート・欄の幅・欄の高さ）。
+type NotesKey = (usize, Option<TextBody>, u32, u32);
 
 /// 今のスライドのノートの紙。`list` は描く前に `prepared` へ移す。
 pub(super) struct NotesView {
@@ -36,20 +36,20 @@ pub(super) struct NotesView {
     geom: Rc<TextGeom>,
 }
 
-/// 今のスライドのノートの紙を配置する（ノート・幅が変わったときだけ）。`width_px` が `None` なら前の幅のまま。
-fn sync(doc: &mut Doc, width_px: Option<f32>) -> Option<&mut NotesView> {
+/// 今のスライドのノートの紙を配置する（ノート・大きさが変わったときだけ）。`size_px` が `None` なら前の大きさのまま。
+fn sync(doc: &mut Doc, size_px: Option<(f32, f32)>) -> Option<&mut NotesView> {
     let notes = doc.slide()?.notes.clone();
-    let width = width_px
-        .map(|w| w.max(1.0).round() as u32)
-        .or_else(|| doc.notes_view.as_ref().map(|v| v.key.2))?;
-    let key = (doc.current, notes, width);
+    let (width, height) = size_px
+        .map(|(w, h)| (w.max(1.0).round() as u32, h.round() as u32))
+        .or_else(|| doc.notes_view.as_ref().map(|v| (v.key.2, v.key.3)))?;
+    let key = (doc.current, notes, width, height);
     if doc.notes_view.as_ref().is_none_or(|v| v.key != key) {
         let page = {
             let mut fonts = doc.fonts.lock().unwrap_or_else(|e| e.into_inner());
             np::layout_page(
                 key.1.as_ref(),
                 width as f32 / PX_PER_PT,
-                (PANE_H - HEADER_H) / PX_PER_PT,
+                (height as f32 - HEADER_H) / PX_PER_PT,
                 &mut fonts,
             )
         };
@@ -192,7 +192,8 @@ impl Viewer {
         let empty = np::is_empty(doc.slide()?.notes.as_ref());
         let unreadable = np::unreadable(&doc.base, doc.slide()?);
         let cursor = doc.text.as_ref().filter(|_| editing).map(|e| e.cursor);
-        let view = sync(doc, Some(pane_w))?;
+        let pane_h = self.notes_h.max(PANE_H);
+        let view = sync(doc, Some((pane_w, pane_h)))?;
         if let Some(list) = view.list.take() {
             view.prepared = Some(Arc::new(PreparedSlide::new(
                 list,
@@ -207,7 +208,7 @@ impl Viewer {
             let c = view.geom.layout.caret(pos);
             let top = (PAD_PT + c.y) * PX_PER_PT;
             let bottom = (PAD_PT + c.y + c.height) * PX_PER_PT;
-            let visible = PANE_H - HEADER_H - 1.0;
+            let visible = pane_h - HEADER_H - 1.0;
             let offset = self.notes_scroll.offset();
             let mut off = -f32::from(offset.y);
             if top < off {
@@ -239,7 +240,8 @@ impl Viewer {
         Some(
             div()
                 .flex_none()
-                .h(px(PANE_H))
+                .h(px(pane_h))
+                .relative()
                 .flex()
                 .flex_col()
                 .border_t_1()
@@ -255,6 +257,25 @@ impl Viewer {
                         .text_xs()
                         .text_color(theme::TEXT_MUTED)
                         .child("ノート"),
+                )
+                // 上の境目を引くと欄の高さが変わる（PowerPoint と同じ）。
+                .child(
+                    div()
+                        .id("notes-resize")
+                        .debug_selector(|| "notes-resize".into())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(6.))
+                        .cursor_row_resize()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                v.notes_drag = Some((f32::from(e.position.y), pane_h));
+                            }),
+                        ),
                 )
                 .child(
                     div()

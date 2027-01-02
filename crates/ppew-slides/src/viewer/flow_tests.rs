@@ -2458,3 +2458,21 @@ fn long_comment_input_wraps() {
     let many = app.find("comment-input").unwrap().size.height;
     assert!(many > one, "{one:?} {many:?}");
 }
+
+/// ノートの欄は上の境目を引いて広げられる（81）。
+#[test]
+fn notes_pane_can_be_dragged_taller() {
+    let mut app = App::new("notes-resize");
+    app.update(|v, _, cx| v.toggle_notes(cx));
+    app.settle();
+    let from = app.find("notes-resize").unwrap().center();
+    let to = point(from.x, from.y - px(100.));
+    let none = Modifiers::default();
+    app.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    app.cx
+        .simulate_mouse_move(to, Some(MouseButton::Left), none);
+    app.cx.simulate_mouse_up(to, MouseButton::Left, none);
+    app.settle();
+    let h = app.read(|v| v.notes_h);
+    assert!((h - 220.).abs() < 1., "{h}");
+}
