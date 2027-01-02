@@ -87,6 +87,52 @@ pub(super) fn parse_styles_xml(
     Ok((default_size, default_face, styles, default_para))
 }
 
+/// 表スタイルの塗りと条件つきの書式。`basedOn` の親の分は子に無いところだけ継ぐ。
+pub(super) fn parse_table_styles(
+    xml: &[u8],
+    budget: &mut Budget,
+) -> Result<std::collections::HashMap<String, TableStyleLook>, LoadError> {
+    use super::document::{cell_fill, hex_color};
+    let mut out = std::collections::HashMap::new();
+    let Some(root) = parse_tree(xml, budget)? else {
+        return Ok(out);
+    };
+    let look = |n: &Node| {
+        let rpr = n.child("rPr");
+        CellLook {
+            fill: n.child("tcPr").and_then(cell_fill),
+            color: rpr.and_then(|r| hex_color(r.child("color")?.attr("val"))),
+            bold: rpr.is_some_and(|r| r.flag("b")),
+            ..Default::default()
+        }
+    };
+    let styles: std::collections::HashMap<&str, &Node> = root
+        .children
+        .iter()
+        .filter(|s| s.name == "style" && s.attr("type") == Some("table"))
+        .filter_map(|s| Some((s.attr("styleId")?, s)))
+        .collect();
+    for (&id, &style) in &styles {
+        let mut got = TableStyleLook::default();
+        let mut cur = Some(style);
+        // 循環は段の数で打ち切る
+        for _ in 0..8 {
+            let Some(s) = cur else { break };
+            got.base.fill = got.base.fill.take().or(look(s).fill);
+            for c in s.children.iter().filter(|c| c.name == "tblStylePr") {
+                if let Some(kind) = c.attr("type") {
+                    got.cond.entry(kind.into()).or_insert_with(|| look(c));
+                }
+            }
+            cur = s
+                .child("basedOn")
+                .and_then(|b| styles.get(b.attr("val")?).copied());
+        }
+        out.insert(id.into(), got);
+    }
+    Ok(out)
+}
+
 /// テーマの `a:fontScheme` を、`w:rFonts` のテーマ指定の名前で引ける表にする。和文は `Jpan` を優先する。
 pub(super) fn parse_theme_fonts(
     xml: &[u8],

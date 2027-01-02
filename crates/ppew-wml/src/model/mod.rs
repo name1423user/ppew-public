@@ -995,6 +995,35 @@ pub struct TableLayout {
     pub border: Option<Border>,
     /// 表スタイルの id（段落の間隔などの既定。表示だけに使う）。
     pub style: Option<String>,
+    /// 表そのものの寄せ（`tblPr/jc`。表示だけに使う）。
+    pub align: Option<Align>,
+    /// セルの見た目（塗り・縦の位置・表スタイルの文字。表示だけに使う）。鍵は読み込んだときのセル
+    /// （行, 列）= `TableRow::cell_from` の先頭なので、行や列を足し引きしてもずれない。
+    pub looks: std::collections::BTreeMap<(usize, usize), CellLook>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CellLook {
+    /// 表・表スタイルから来る塗り（セル自身の塗りは `TableLayout::fills`）。
+    pub fill: Option<String>,
+    pub color: Option<String>,
+    pub bold: bool,
+    pub valign: CellVAlign,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CellVAlign {
+    #[default]
+    Top,
+    Center,
+    Bottom,
+}
+
+/// 表スタイルの塗りと文字。`cond` は `tblStylePr` の種類（`firstRow` など）ごと。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableStyleLook {
+    pub base: CellLook,
+    pub cond: std::collections::BTreeMap<String, CellLook>,
 }
 
 /// 結合したセルの範囲（左上が `row`・`col`）。
@@ -1023,6 +1052,8 @@ pub struct TableRow {
     pub cells: Vec<Vec<Block>>,
     /// 行の前の空き（`w:gridBefore`）。`cells` の先頭のこの数は、セルではない。
     pub grid_before: usize,
+    /// `w:trHeight`（twip, ちょうどか）。ちょうどでなければ「以上」。表示だけに使う。
+    pub height: Option<(u32, bool)>,
     /// セルごとの、中身の元のセル（読み込んだ表の行, 列）。先頭がセルの設定（`tcPr`）の元。結合で中身を
     /// 移すと増え、`Block` の `Source::index` は並べた元のセルの子を通しで数えた位置になる。
     /// 足りない分は新しいセル。

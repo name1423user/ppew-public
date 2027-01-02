@@ -19,7 +19,7 @@ use crate::cell_edit::CellAt;
 use crate::fields::{substitute, value_at};
 use crate::model::HIGHLIGHTS;
 use crate::model::{
-    Align, Block as DocBlock, Border, Document, Face, Field, FieldMark, HeaderFooter,
+    Align, Block as DocBlock, Border, CellLook, CellVAlign, Document, Face, Field, FieldMark, HeaderFooter,
     HeaderFooterKind, HeaderFooterScope, ParaBorders, ParaProps, Paragraph, Run, Section,
     SectionBreak, Style, Table, VertAlign, Wrap,
 };
@@ -192,6 +192,7 @@ struct CellGlyphs {
     width: f32,
     row_span: usize,
     fill: Option<Color>,
+    valign: CellVAlign,
     paras: Vec<CellPara>,
 }
 
@@ -1264,12 +1265,19 @@ fn cell_para(
     view: RevisionView,
     notes: &mut NoteCx,
     table: Option<&Style>,
+    look: Option<&CellLook>,
 ) -> (CellPara, Vec<GlyphLayout>) {
     let (runs, marks) = shown_runs(p, view);
     let st = doc.resolve_style(p.style_id.as_deref());
     let mut fmt = para_fmt_in(doc, p, st.as_ref(), table);
     let size = para_size(doc, st.as_ref());
-    let runs = faced(doc, st.as_ref(), runs);
+    let mut runs = faced(doc, st.as_ref(), runs);
+    if let Some(k) = look.filter(|k| k.bold || k.color.is_some()) {
+        for r in runs.to_mut() {
+            r.bold |= k.bold;
+            r.color = r.color.take().or_else(|| k.color.clone());
+        }
+    }
     let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
     let mut gl = layout_kept(fonts, &runs, size, width, &fmt, None);
     let chars = if p.runs.iter().any(|r| r.note_ref.is_some()) {
@@ -1308,8 +1316,8 @@ fn nested_paras<'a>(t: &'a Table, block: usize, out: &mut Vec<(usize, bool, &'a 
     }
 }
 
-/// 列の幅は編集で決めた値、無ければ等分。行の高さはセルの中身から決める。
-/// 罫線は指定が無ければ 0.5pt の黒（表スタイルは読み込んでいない）。
+/// 列の幅は編集で決めた値、無ければ等分。行の高さはセルの中身と `trHeight` から決める。
+/// 罫線は指定が無ければ 0.5pt の黒（表スタイルの罫線は読み込んでいない）。
 /// shortcut: 入れ子の表は表として組まず、中の段落をセルの順に縦に並べて描く（編集はできない）。
 /// 直すときは `CellPara` に表を持たせて `layout_table` を再帰する。
 fn layout_table(
@@ -1343,7 +1351,12 @@ fn layout_table(
     let mut row_notes = vec![];
     for (ri, row) in t.rows.iter().enumerate() {
         let mut cells = vec![];
-        let mut x = 0.0;
+        let spare = width - w.iter().sum::<f32>();
+        let mut x = match l.align {
+            Some(Align::Center) => spare / 2.0,
+            Some(Align::Right) => spare,
+            _ => 0.0,
+        };
         for (ci, cell) in row.cells.iter().enumerate() {
             let cx = x;
             x += w.get(ci).copied().unwrap_or(0.0);
@@ -1356,6 +1369,7 @@ fn layout_table(
             let inner = (width - CELL_PAD_PT * 2.0).max(1.0);
             let mut shown = vec![];
             let origin = row.from(ci).first().copied();
+            let look = origin.and_then(|o| l.looks.get(&o));
             for (block, b) in cell.iter().enumerate() {
                 match b {
                     DocBlock::Paragraph(p) => shown.push((block, false, p)),
@@ -1394,19 +1408,25 @@ fn layout_table(
                         view,
                         notes,
                         style.as_ref(),
+                        look,
                     );
                     para.nested = nested;
                     row_notes.extend(found.into_iter().map(|gl| (ri, gl)));
                     para
                 })
                 .collect();
-            let fill = fills.get(&(ri, ci)).and_then(|f| parse_color(f));
+            let fill = fills
+                .get(&(ri, ci))
+                .copied()
+                .or(look.and_then(|k| k.fill.as_ref()))
+                .and_then(|f| parse_color(f));
             cells.push(CellGlyphs {
                 index: ci,
                 x: cx,
                 width,
                 row_span,
                 fill,
+                valign: look.map_or(CellVAlign::Top, |k| k.valign),
                 paras,
             });
         }
@@ -1415,6 +1435,11 @@ fn layout_table(
             .filter(|c| c.row_span == 1)
             .map(|c| c.paras.iter().map(CellPara::height).sum())
             .fold(0.0, f32::max);
+        let height = match row.height {
+            Some((h, true)) => h as f32 / 20.0,
+            Some((h, false)) => height.max(h as f32 / 20.0),
+            None => height,
+        };
         rows.push((height, cells));
     }
     // 縦に結合したセルが入り切らなければ、範囲の最後の行を伸ばす。
@@ -1529,7 +1554,15 @@ fn part_lines(part: &CellPart) -> Vec<CellLine> {
 fn part_contents(part: &CellPart) -> (Vec<CellLine>, Vec<(usize, usize, Point)>) {
     const EPS: f32 = 1e-3;
     let (mut out, mut figures) = (vec![], vec![]);
-    let (mut v, mut shift) = (0.0, None);
+    // 中央・下寄せ。ページで分かれたセルは上寄せのまま。
+    let frac = match part.cell.valign {
+        _ if part.from != 0.0 || part.to != f32::INFINITY => 0.0,
+        CellVAlign::Top => 0.0,
+        CellVAlign::Center => 0.5,
+        CellVAlign::Bottom => 1.0,
+    };
+    let content: f32 = part.cell.paras.iter().map(CellPara::height).sum();
+    let (mut v, mut shift) = ((part.rect.height - content).max(0.0) * frac, None);
     let shows =
         |bottom: f32| (part.from == 0.0 || bottom > part.from + EPS) && bottom <= part.to + EPS;
     for (k, p) in part.cell.paras.iter().enumerate() {
