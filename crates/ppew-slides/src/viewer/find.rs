@@ -217,10 +217,10 @@ impl Viewer {
             _ => text,
         }
         .to_string();
-        let b = super::button_as(id, gpui::Role::TextInput, placeholder)
+        let mut b = super::button_as(id, gpui::Role::TextInput, placeholder)
             .aria_value(value)
             .w(px(220.))
-            .h(px(24.))
+            .min_h(px(24.))
             .px_2()
             .flex()
             .items_center()
@@ -234,7 +234,14 @@ impl Viewer {
             .bg(theme::BACKGROUND)
             .text_sm()
             .cursor_text();
-        if focused {
+        // コメントは長くなるので、折り返して下へ伸ばす。
+        let wraps = matches!(id, "comment-input" | "comment-reply-input");
+        if !wraps {
+            b = b.h(px(24.));
+        }
+        if focused && wraps {
+            b.child(self.wrapped_line_view(placeholder, cx))
+        } else if focused {
             b.child(self.line_view(placeholder, cx))
         } else if text.is_empty() {
             b.text_color(theme::TEXT_MUTED).child(placeholder)

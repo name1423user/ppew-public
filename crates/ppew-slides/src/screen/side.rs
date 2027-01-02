@@ -59,43 +59,46 @@ impl Viewer {
                         cx.notify();
                     })),
             );
-        let body = div()
-            .id("side-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .children(match tab {
-                SideTab::Format => {
-                    let mut sections = self.format_sections(doc, cx);
-                    if let Some(s) = self.linked_section(doc, cx) {
-                        sections.insert(0, s);
+        // コメントの一覧は自分で送る（印を押した時に該当へ送るため）。
+        let body = match tab {
+            SideTab::Comments => self.comments_body(doc, cx).into_any_element(),
+            _ => div()
+                .id("side-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(match tab {
+                    SideTab::Motion => self.motion_sections(doc, cx),
+                    _ => {
+                        let mut sections = self.format_sections(doc, cx);
+                        if let Some(s) = self.linked_section(doc, cx) {
+                            sections.insert(0, s);
+                        }
+                        sections
                     }
-                    sections
-                }
-                SideTab::Motion => self.motion_sections(doc, cx),
-                SideTab::Comments => vec![self.comments_body(doc, cx)],
-            });
+                })
+                .into_any_element(),
+        };
         menu_bar(side::panel()).h_full().child(head).child(body)
     }
 
     /// 閲覧モードの右の欄（コメントの一覧だけ。書き換えの入口は出さない。AC-042）。
     pub(super) fn reader_side(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
-        menu_bar(side::panel()).h_full().child(
-            div()
-                .id("reader-comments")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(self.comments_body(doc, cx)),
-        )
+        menu_bar(side::panel())
+            .h_full()
+            .child(self.comments_body(doc, cx))
     }
 
-    fn comments_body(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
-        div()
+    fn comments_body(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        self.comments_section(doc, cx)
+            .id("comments-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.comment_scroll)
             .px(px(16.))
             .py(px(8.))
             .text_size(px(12.))
-            .child(self.comments_section(doc, cx))
     }
 
     /// 数値の欄。押すと入力欄になり、Enter で当てる（Esc で取り消し）。
@@ -313,39 +316,53 @@ impl Viewer {
             Err(why) => return section.child(note(why)),
         };
         let grid = chart_grid(chart);
-        let cell_w = px(68.);
+        // 右の欄に収まる幅で、系列は2つずつの表に分けて下へ並べる（横に送らない）。
+        let cell_w = px(82.);
         let name = |s: String| {
             div()
-                .w(px(56.))
+                .w(px(68.))
                 .flex_none()
-                .truncate()
                 .text_size(px(11.))
                 .text_color(theme::TEXT_MUTED)
                 .child(s)
         };
-        let mut table = div().flex().flex_col().gap(px(2.)).child(
-            div()
-                .flex()
-                .gap(px(2.))
-                .child(name(String::new()))
-                .children(grid.headers.iter().map(|h| name(h.clone()).w(cell_w))),
-        );
-        for (r, (label, cells)) in grid.rows.into_iter().enumerate() {
-            let mut line = div().flex().items_center().gap(px(2.)).child(name(label));
-            for (c, cell) in cells.into_iter().enumerate() {
-                let value = cell.value.map(ins::format_num).unwrap_or_default();
-                line = line.child(div().flex().w(cell_w).flex_none().child(self.field_box(
-                    format!("chart-{r}-{c}"),
-                    cell.field,
-                    "",
-                    "",
-                    index,
-                    doc.current,
-                    value,
-                    cx,
-                )));
+        let mut table = div().flex().flex_col().gap(px(10.));
+        for first in (0..grid.headers.len().max(1)).step_by(2) {
+            let mut block = div().flex().flex_col().gap(px(2.)).child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .child(name(String::new()))
+                    .children(
+                        grid.headers
+                            .iter()
+                            .skip(first)
+                            .take(2)
+                            .map(|h| name(h.clone()).w(cell_w)),
+                    ),
+            );
+            for (r, (label, cells)) in grid.rows.iter().enumerate() {
+                let mut line = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(name(label.clone()));
+                for (c, cell) in cells.iter().enumerate().skip(first).take(2) {
+                    let value = cell.value.map(ins::format_num).unwrap_or_default();
+                    line = line.child(div().flex().w(cell_w).flex_none().child(self.field_box(
+                        format!("chart-{r}-{c}"),
+                        cell.field,
+                        "",
+                        "",
+                        index,
+                        doc.current,
+                        value,
+                        cx,
+                    )));
+                }
+                block = block.child(line);
             }
-            table = table.child(line);
+            table = table.child(block);
         }
         let (legend, grid_on) = (chart.show_legend, !chart.hide_gridlines);
         let mut options = side::pick().child(
@@ -366,7 +383,7 @@ impl Viewer {
         section
             .child(div().flex().child(options))
             .child(note("値を押して打ちます。Enter で下、Tab で隣へ"))
-            .child(div().id("chart-grid").overflow_x_scroll().child(table))
+            .child(table)
     }
 
     /// 何も選んでいないとき: スライドの背景・レイアウト・大きさ。
@@ -563,10 +580,7 @@ impl Viewer {
                         f64::from(r.delay_ms) / 1000.0,
                         f64::from(r.duration_ms) / 1000.0
                     )))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.anim_open = (v.anim_open != Some(i)).then_some(i);
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |v, _, _, cx| v.press_animation_row(i, cx))),
             );
             if r.unsupported {
                 item = item.child(note(ap::UNSUPPORTED));

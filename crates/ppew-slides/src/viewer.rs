@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyView, App, BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollHandle, ScrollStrategy,
-    SharedString, StyleRefinement, Subscription, Task, UniformListScrollHandle, Window, canvas,
-    div, point, prelude::*, px, size,
+    AnyView, App, BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollHandle,
+    ScrollStrategy, SharedString, StyleRefinement, Subscription, Task, UniformListScrollHandle,
+    Window, canvas, div, point, prelude::*, px, size,
 };
 use ppew_core::edit::{CellRange, History, Op};
 use ppew_core::layout::{FontSystem, layout_slide};
@@ -372,6 +372,9 @@ pub struct Viewer {
     drafts: Vec<(PathBuf, u128)>,
     panels: Panels,
     list_scroll: UniformListScrollHandle,
+    /// スライドをつかんで一覧の端にいる間の、1回に送る量（0 は送らない）と、その繰り返し。
+    list_autoscroll: f32,
+    list_autoscroll_task: Option<Task<()>>,
     /// 発表中のスライドショー（発表者ツールを含む）。
     show: Option<Showing>,
     /// 開けたらすぐ発表を始める（`--show`）。
@@ -389,9 +392,15 @@ pub struct Viewer {
     shown_zoom: Cell<f32>,
     /// ノート欄（M7-T03）の開け閉めと、ノートの紙を描いた場所。
     notes: ppew_slides::notes_pane::NotesPane,
+    /// ノートの欄の高さ（論理ピクセル。この起動の間だけ覚える）。
+    notes_h: f32,
+    /// 境目を引いている間の、押した所の y と、その時の高さ。
+    notes_drag: Option<(f32, f32)>,
     notes_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// ノート欄のスクロールと、最後に見えるようにしたカーソルの位置。
     notes_scroll: gpui::ScrollHandle,
+    /// コメントの一覧の送り。
+    comment_scroll: ScrollHandle,
     notes_caret: Option<ppew_core::edit::TextPos>,
     /// 印を押して一覧で強調するコメント（M8-T03d）。
     comment_focus: comments_panel::Focus,
@@ -440,6 +449,9 @@ pub struct Viewer {
     versions: Option<versions::Versions>,
     /// 開いている「練習の記録」と「ばらつきをそろえる」。
     report: Option<practice::Report>,
+    /// 練習中の計測と、途中でやめた時に残すか聞いている記録。
+    practice_run: Option<Rc<std::cell::RefCell<ppew_slides::practice::Recorder>>>,
+    practice_ask: Option<Vec<(usize, u32)>>,
     tidy: Option<tidy::Tidy>,
     /// 開いている「出す前の点検」の一覧（UX-02）。
     preflight: Option<Vec<ppew_slides::preflight::Finding>>,
@@ -502,6 +514,8 @@ impl Viewer {
             drafts: ppew_slides::autosave::drafts(),
             panels: ly::load(),
             list_scroll: UniformListScrollHandle::new(),
+            list_autoscroll: 0.,
+            list_autoscroll_task: None,
             show: None,
             present_on_open: present,
             notice: None,
@@ -511,8 +525,11 @@ impl Viewer {
             center_scroll: ScrollHandle::new(),
             shown_zoom: Cell::new(1.0),
             notes: Default::default(),
+            notes_h: ppew_slides::notes_pane::PANE_H,
+            notes_drag: None,
             notes_bounds: Rc::default(),
             notes_scroll: gpui::ScrollHandle::new(),
+            comment_scroll: ScrollHandle::new(),
             notes_caret: None,
             comment_focus: Default::default(),
             started: Instant::now(),
@@ -541,6 +558,8 @@ impl Viewer {
             discarded: false,
             versions: None,
             report: None,
+            practice_run: None,
+            practice_ask: None,
             tidy: None,
             preflight: None,
             preview: None,
@@ -696,6 +715,8 @@ impl Viewer {
         self.line = None;
         self.versions = None;
         self.report = None;
+        self.practice_run = None;
+        self.practice_ask = None;
         self.tidy = None;
         self.preflight = None;
         self.mode = Mode::Edit;
@@ -1074,6 +1095,13 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if self.practice_ask.is_some() {
+            if ks.key == "escape" {
+                self.answer_partial_practice(false, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.report.is_some() || self.tidy.is_some() || self.preflight.is_some() {
             // 出ている間は資料に渡さない（Esc は発表を閉じた直後でも効く）。
             if ks.key == "escape" {
@@ -1100,6 +1128,19 @@ impl Viewer {
             return;
         }
         let editing_text = matches!(&self.phase, Phase::Ready(d) if d.text.is_some());
+        // 紙に焦点がある時の Tab / Shift+Tab は、図形を順に選ぶ（PowerPoint と同じ）。
+        if ks.key == "tab"
+            && !m.secondary(cx)
+            && !m.control
+            && !m.alt
+            && self.line.is_none()
+            && !editing_text
+            && self.focus.is_focused(window)
+            && self.select_next_shape(m.shift, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let common = common_key(
             &ks.key,
             m.secondary(cx),
@@ -1420,6 +1461,39 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Tab で次の図形（`back` なら前）を選ぶ。端まで来たら選択を外して偽を返し、焦点の移動に任せる
+    /// （キーボードで道具へ行けなくならないように）。
+    fn select_next_shape(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        if self.reading() {
+            return false;
+        }
+        let Phase::Ready(doc) = &mut self.phase else {
+            return false;
+        };
+        let Some(slide) = doc.presentation.slides.get(doc.current) else {
+            return false;
+        };
+        let all: Vec<usize> = (0..slide.shapes.len())
+            .filter(|&i| !slide.shapes[i].inherited)
+            .collect();
+        let now = doc
+            .selection
+            .shapes
+            .last()
+            .and_then(|s| all.iter().position(|i| i == s));
+        let next = match now {
+            None if back => return false,
+            None => all.first(),
+            Some(at) if back => at.checked_sub(1).and_then(|at| all.get(at)),
+            Some(at) => all.get(at + 1),
+        };
+        doc.cells = None;
+        doc.selection.shapes = next.copied().into_iter().collect();
+        self.list_active = false;
+        cx.notify();
+        next.is_some()
+    }
+
     /// 中央のスライドの白地の位置（論理ピクセルの 左, 上, 右, 下）。
     fn slide_area(&self, doc: &Doc) -> Option<(f32, f32, f32, f32)> {
         let bounds = self.center.get()?;
@@ -1428,7 +1502,18 @@ impl Viewer {
         Some((a.x0, a.y0, a.x1, a.y1))
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((from, height)) = self.notes_drag {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let max = f32::from(window.viewport_size().height) * 0.6;
+                self.notes_h = (height + from - f32::from(event.position.y))
+                    .min(max)
+                    .max(ppew_slides::notes_pane::PANE_H);
+                cx.notify();
+                return;
+            }
+            self.notes_drag = None;
+        }
         if self.text_drag_move(event, cx) {
             return;
         }
@@ -1458,6 +1543,7 @@ impl Viewer {
 
     /// ボタンを離した: 囲んだ図形を選ぶか、動かした結果を1回分として適用する。
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.notes_drag = None;
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
@@ -1866,6 +1952,7 @@ impl Viewer {
         // 発表で復号した写真も、次の描き直しで捨てる。
         self.released_for = 0;
         window.focus(&self.focus, cx);
+        self.ask_partial_practice(window, cx);
         cx.notify();
     }
 }

@@ -294,6 +294,8 @@ pub fn alt_text_op(pres: &Presentation, slide: usize, shape: usize, text: &str) 
         shape: ShapeAddr::top(slide, shape),
         new: Box::new(Shape {
             kind: ShapeKind::Picture(Picture {
+                shown: None,
+                line: None,
                 descr: descr.to_owned(),
                 ..p.clone()
             }),
@@ -1289,6 +1291,8 @@ mod tests {
     #[test]
     fn dash_table_style_and_alt_text_ops_undo() -> Result<(), EditError> {
         let picture = ShapeKind::Picture(Picture {
+            shown: None,
+            line: None,
             image: ppew_core::model::Image {
                 part: String::new(),
                 data: std::sync::Arc::from(Vec::new()),
