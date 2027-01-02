@@ -2476,3 +2476,33 @@ fn notes_pane_can_be_dragged_taller() {
     let h = app.read(|v| v.notes_h);
     assert!((h - 220.).abs() < 1., "{h}");
 }
+
+/// スライドをつかんで一覧の下の端に置くと、一覧が送られる（85）。
+#[test]
+fn dragging_a_slide_to_the_edge_scrolls_the_list() {
+    let mut app = App::new("slide-autoscroll");
+    app.update(|v, _, cx| {
+        for _ in 0..20 {
+            v.add_slide(None, cx);
+        }
+        v.go(0, cx);
+        v.list_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+    });
+    app.settle();
+    let from = app.find("slide-row-0").unwrap().center();
+    let height = app.cx.update(|w, _| w.viewport_size().height);
+    let to = point(from.x, height - px(10.));
+    let none = Modifiers::default();
+    app.cx.simulate_mouse_down(from, MouseButton::Left, none);
+    for y in [px(20.), to.y - from.y] {
+        app.cx
+            .simulate_mouse_move(point(from.x, from.y + y), Some(MouseButton::Left), none);
+    }
+    app.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    app.settle();
+    let y = app.read(|v| v.list_scroll.0.borrow().base_handle.offset().y);
+    assert!(y < px(0.), "{y:?}");
+    app.cx.simulate_mouse_up(to, MouseButton::Left, none);
+}

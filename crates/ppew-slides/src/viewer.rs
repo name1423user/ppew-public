@@ -372,6 +372,9 @@ pub struct Viewer {
     drafts: Vec<(PathBuf, u128)>,
     panels: Panels,
     list_scroll: UniformListScrollHandle,
+    /// スライドをつかんで一覧の端にいる間の、1回に送る量（0 は送らない）と、その繰り返し。
+    list_autoscroll: f32,
+    list_autoscroll_task: Option<Task<()>>,
     /// 発表中のスライドショー（発表者ツールを含む）。
     show: Option<Showing>,
     /// 開けたらすぐ発表を始める（`--show`）。
@@ -508,6 +511,8 @@ impl Viewer {
             drafts: ppew_slides::autosave::drafts(),
             panels: ly::load(),
             list_scroll: UniformListScrollHandle::new(),
+            list_autoscroll: 0.,
+            list_autoscroll_task: None,
             show: None,
             present_on_open: present,
             notice: None,

@@ -1,9 +1,12 @@
 //! 左のスライド一覧と、その右クリックメニュー。
 // mutants: untested — GPUI の要素の組み立て（並べ替えとメニューの決まりは slide_ops でテスト済み）
 
+use std::cmp::Ordering;
+use std::time::Duration;
+
 use gpui::{
-    ClickEvent, Context, MouseButton, MouseDownEvent, anchored, deferred, div, point, prelude::*,
-    px, uniform_list,
+    Bounds, ClickEvent, Context, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    anchored, deferred, div, point, prelude::*, px, uniform_list,
 };
 use ppew_slides::slide_ops::MenuItem;
 use ppew_slides::ui::layout as ly;
@@ -26,6 +29,10 @@ impl Viewer {
             .bg(theme::PANEL)
             .border_r_1()
             .border_color(theme::BORDER)
+            // つかんだまま端に寄せたら一覧を送る。
+            .on_drag_move(cx.listener(|v, e: &DragMoveEvent<DraggedSlide>, _, cx| {
+                v.drag_over_list(e.event.position, e.bounds, cx)
+            }))
             .child(
                 uniform_list(
                     "slides",
@@ -71,7 +78,15 @@ impl Viewer {
                                     row
                                 } else {
                                     row.on_drag(DraggedSlide(i), |d, _, _, cx| cx.new(|_| *d))
-                                        .drag_over::<DraggedSlide>(|s, _, _, _| s.bg(theme::HOVER))
+                                        // 入る場所の線: 上から来たら下、下から来たら上。
+                                        .drag_over::<DraggedSlide>(move |s, d, _, _| {
+                                            let s = s.bg(theme::HOVER).border_color(APP.accent);
+                                            match d.0.cmp(&i) {
+                                                Ordering::Greater => s.border_t_2(),
+                                                Ordering::Less => s.border_b_2(),
+                                                Ordering::Equal => s,
+                                            }
+                                        })
                                         .on_drop(cx.listener(move |v, d: &DraggedSlide, _, cx| {
                                             v.drop_slide(d.0, i, cx)
                                         }))
@@ -109,6 +124,50 @@ impl Viewer {
                 .flex_1()
                 .min_h_0(),
             )
+    }
+
+    /// スライドをつかんだまま一覧の上下の端にいる間、その向きへ送り続ける。
+    fn drag_over_list(&mut self, at: Point<Pixels>, list: Bounds<Pixels>, cx: &mut Context<Self>) {
+        const EDGE: f32 = 40.;
+        const STEP: f32 = 16.;
+        let inside = at.x >= list.left() && at.x <= list.right();
+        self.list_autoscroll = if !inside {
+            0.
+        } else if at.y < list.top() + px(EDGE) {
+            STEP
+        } else if at.y > list.bottom() - px(EDGE) {
+            -STEP
+        } else {
+            0.
+        };
+        if self.list_autoscroll == 0. || self.list_autoscroll_task.is_some() {
+            return;
+        }
+        self.list_autoscroll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let go = this.update(cx, |v, cx| {
+                    let go = cx.has_active_drag() && v.list_autoscroll != 0.;
+                    if go {
+                        let handle = v.list_scroll.0.borrow().base_handle.clone();
+                        let mut to = handle.offset();
+                        to.y = (to.y + px(v.list_autoscroll))
+                            .min(px(0.))
+                            .max(-handle.max_offset().y);
+                        handle.set_offset(to);
+                        cx.notify();
+                    } else {
+                        v.list_autoscroll_task = None;
+                    }
+                    go
+                });
+                if !go.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
     }
 
     pub(super) fn slide_menu_view(
