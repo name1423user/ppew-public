@@ -719,6 +719,7 @@ pub fn insert_op(
                 "図",
                 centered(size, w, h),
                 ShapeKind::Picture(Picture {
+                    shown: None,
                     descr: String::new(),
                     image: Image {
                         part,
@@ -1202,6 +1203,7 @@ mod tests {
         let mut child = p.slides[0].shapes[0].clone();
         child.id = 40;
         child.kind = ShapeKind::Picture(Picture {
+            shown: None,
             descr: String::new(),
             image: image("/ppt/media/ppew-image2.png"),
             crop: [0; 4],

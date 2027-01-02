@@ -346,7 +346,7 @@ impl Builder {
                     self.shadow(sh, t, geometry::rect(size.width, size.height), true, 0.0);
                 }
                 self.push(DisplayItem::PushTransform(shape_affine(t, true)));
-                let image = self.image(&p.image.data);
+                let image = self.image(p.shown.as_ref().unwrap_or(&p.image.data));
                 let [l, top, r, btm] = p.crop.map(|v| v as f32 / 100_000.0);
                 let full = Size {
                     width: size.width / (1.0 - l - r).max(0.001),

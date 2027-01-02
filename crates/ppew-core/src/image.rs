@@ -51,6 +51,59 @@ pub fn check_image(data: Vec<u8>) -> Result<CheckedImage, &'static str> {
     })
 }
 
+/// 画像の効果（`a:blip` の子。値は 1/1000 %）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlipEffect {
+    /// `a:alphaModFix`: 不透明度を掛ける。
+    Alpha(i32),
+    /// `a:lum`: 明るさとコントラスト（どちらも -100000〜100000）。
+    Lum { bright: i32, contrast: i32 },
+    /// `a:grayscl`
+    Gray,
+    /// `a:biLevel`: しきい値より明るければ白、ほかは黒。
+    BiLevel(i32),
+}
+
+/// 効果を順に掛けた画像。透けないものは JPEG のまま、ほかは PNG で返す。復号できなければ `None`。
+pub fn apply_effects(data: &[u8], effects: &[BlipEffect]) -> Option<Vec<u8>> {
+    use ::image::ImageFormat;
+    let mut img = ::image::load_from_memory(&drawable(data)?)
+        .ok()?
+        .into_rgba8();
+    let unit = |v: i32| v as f32 / 100_000.0;
+    for px in img.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        let mut c = [r, g, b].map(|v| f32::from(v) / 255.0);
+        let mut a = f32::from(a) / 255.0;
+        let luma = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        for e in effects {
+            match *e {
+                BlipEffect::Alpha(k) => a *= unit(k).clamp(0.0, 1.0),
+                BlipEffect::Lum { bright, contrast } => {
+                    let k = unit(contrast).clamp(-1.0, 0.99);
+                    let k = if k > 0.0 { 1.0 / (1.0 - k) } else { 1.0 + k };
+                    c = c.map(|v| ((v - 0.5) * k + 0.5 + unit(bright)).clamp(0.0, 1.0));
+                }
+                BlipEffect::Gray => c = [luma(c); 3],
+                BlipEffect::BiLevel(t) => {
+                    c = [if luma(c) >= unit(t) { 1.0 } else { 0.0 }; 3];
+                }
+            }
+        }
+        let byte = |v: f32| (v * 255.0).round() as u8;
+        px.0 = [byte(c[0]), byte(c[1]), byte(c[2]), byte(a)];
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    let opaque = !effects.iter().any(|e| matches!(e, BlipEffect::Alpha(_)));
+    if opaque && data.starts_with(&[0xFF, 0xD8]) {
+        let rgb = ::image::DynamicImage::ImageRgba8(img).into_rgb8();
+        rgb.write_to(&mut out, ImageFormat::Jpeg).ok()?;
+    } else {
+        img.write_to(&mut out, ImageFormat::Png).ok()?;
+    }
+    Some(out.into_inner())
+}
+
 /// 復号してよい画素数の上限（アニメーションは全コマの合計）。
 pub const MAX_IMAGE_PIXELS: u64 = 100_000_000;
 
@@ -288,6 +341,31 @@ mod tests {
         ]
         .concat();
         assert_eq!(image_pixels(&tiff), Some((640, 480)));
+    }
+
+    #[test]
+    fn effects_change_the_pixels_to_draw() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        ::image::RgbaImage::from_pixel(1, 1, ::image::Rgba([200, 40, 40, 255]))
+            .write_to(&mut png, ::image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let px = |e: &[BlipEffect]| {
+            let out = apply_effects(&png, e).unwrap();
+            ::image::load_from_memory(&out)
+                .unwrap()
+                .into_rgba8()
+                .get_pixel(0, 0)
+                .0
+        };
+        assert_eq!(px(&[BlipEffect::Alpha(50_000)]), [200, 40, 40, 128]);
+        assert_eq!(px(&[BlipEffect::Gray]), [88, 88, 88, 255]);
+        assert_eq!(px(&[BlipEffect::BiLevel(50_000)]), [0, 0, 0, 255]);
+        let bright = BlipEffect::Lum {
+            bright: 100_000,
+            contrast: 0,
+        };
+        assert_eq!(px(&[bright]), [255, 255, 255, 255]);
     }
 
     #[test]

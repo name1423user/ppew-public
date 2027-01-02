@@ -107,6 +107,7 @@ fn geometry(preset: &str, fill: Option<Fill>, body: Option<TextBody>) -> ShapeKi
 /// `part` は画面が付ける部品名（`/ppt/media/ppew-imageN.ext`）。空なら保存が名前を付ける。
 fn picture(part: &str, data: &[u8]) -> ShapeKind {
     ShapeKind::Picture(Picture {
+        shown: None,
         descr: String::new(),
         image: Image {
             part: part.into(),

@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ppew_core::image::{BlipEffect, apply_effects};
 use ppew_core::model::{
     ArrowEnd, ArrowKind, Chart, ChartRef, Color, Comment, CommentAuthor, CommentReply, Emu, Fill,
     Geometry, Image, LayoutInfo, LayoutPlaceholder, Line, LoadWarning, LoadWarningKind, Media,
@@ -106,6 +107,7 @@ fn load_presentation_with(
         charts: RefCell::default(),
         diagram_ext: RefCell::default(),
         diagrams: RefCell::default(),
+        effects: RefCell::default(),
         chart_points: Cell::new(chart_points),
         reading_slide: Cell::new(None),
         shapes_left: Cell::new(max_shapes),
@@ -441,6 +443,7 @@ type DiagramEntry = (
     Result<Option<(Vec<Shape>, usize)>, ()>,
     Vec<LoadWarningKind>,
 );
+type EffectCache = HashMap<(String, Vec<BlipEffect>), Option<Arc<[u8]>>>;
 type DiagramCache = RefCell<HashMap<(String, String), DiagramEntry>>;
 
 struct Loader<'a> {
@@ -462,6 +465,8 @@ struct Loader<'a> {
     /// 読んだ SmartArt の描画（(描画の部品名, マスターの部品名) → 図形と1つの写しの見積もり。`spTree` が
     /// 無ければ `None`、読めない・予算を超えるなら `Err`）。同じ部品を枠ごとに読み直さない。
     diagrams: DiagramCache,
+    /// 効果を掛けた画像（(部品名, 効果) → 中身）。同じものを何度も作り直さない。
+    effects: RefCell<EffectCache>,
     /// パッケージ全体のグラフの値の枠の残り（`chart::MAX_CHART_POINTS`）。読むときに引く。
     chart_points: Cell<usize>,
     /// いま読んでいるスライド（0 始まり）。図形の奥で積む警告の `slide` に使う。
@@ -1109,6 +1114,38 @@ impl<'a> Loader<'a> {
         })
     }
 
+    /// `a:blip` の効果を掛けた、描くときの中身。効果が無い・復号できないときは `None`。
+    fn effected(&self, image: &Image, blip: &Element) -> Option<Arc<[u8]>> {
+        let effects: Vec<BlipEffect> = blip
+            .children
+            .iter()
+            .filter_map(|c| {
+                let v = |n: &str, d: i64| i32::try_from(c.attr_i64(n).unwrap_or(d)).unwrap_or(0);
+                Some(match c.name.as_str() {
+                    "a:alphaModFix" => BlipEffect::Alpha(v("amt", 100_000)),
+                    "a:lum" => BlipEffect::Lum {
+                        bright: v("bright", 0),
+                        contrast: v("contrast", 0),
+                    },
+                    "a:grayscl" => BlipEffect::Gray,
+                    "a:biLevel" => BlipEffect::BiLevel(v("thresh", 50_000)),
+                    _ => return None,
+                })
+            })
+            .filter(|e| *e != BlipEffect::Alpha(100_000))
+            .collect();
+        if effects.is_empty() {
+            return None;
+        }
+        let key = (image.part.clone(), effects);
+        if let Some(made) = self.effects.borrow().get(&key) {
+            return made.clone();
+        }
+        let made = apply_effects(&image.data, &key.1).map(Into::into);
+        self.effects.borrow_mut().insert(key, made.clone());
+        made
+    }
+
     fn colors<'c>(&self, ctx: &'c PartCtx<'_>) -> ColorCtx<'c> {
         ColorCtx {
             theme: &ctx.master.theme,
@@ -1210,7 +1247,9 @@ impl<'a> Loader<'a> {
                                 .and_then(|v| i32::try_from(v).ok())
                                 .unwrap_or(0)
                         };
+                        let shown = blip.and_then(|b| self.effected(&image, b));
                         ShapeKind::Picture(Picture {
+                            shown,
                             image,
                             crop: [c("l"), c("t"), c("r"), c("b")],
                             shadow: self.shadow(

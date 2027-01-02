@@ -633,6 +633,8 @@ pub struct Picture {
     pub media: Option<Media>,
     /// 代わりの文（`p:cNvPr/@descr`）。
     pub descr: String,
+    /// 効果（透明度・白黒など）を掛けた、描くときだけの中身。保存には使わない。
+    pub shown: Option<Arc<[u8]>>,
 }
 
 /// 動画・音声の種類。

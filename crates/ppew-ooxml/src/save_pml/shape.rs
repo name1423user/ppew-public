@@ -1743,6 +1743,7 @@ mod tests {
 
     fn pic(part: &str, data: &[u8]) -> Picture {
         Picture {
+            shown: None,
             descr: String::new(),
             image: Image {
                 part: part.to_owned(),
@@ -2286,6 +2287,7 @@ mod tests {
         // 切り抜きだけ: 画像の関係と影はそのまま
         let mut el = parse(PIC);
         let cropped = Picture {
+            shown: None,
             crop: [1000, 0, 2000, 0],
             ..old.clone()
         };
@@ -2299,6 +2301,7 @@ mod tests {
         );
         // 画像と影を変えた
         let new = Picture {
+            shown: None,
             shadow: Some(shadow100()),
             ..pic("", PNG)
         };
@@ -2420,6 +2423,7 @@ mod tests {
         let b = shape("P", ShapeKind::Picture(pic("/ppt/media/image1.png", b"x")));
         let s = Shape {
             kind: ShapeKind::Picture(Picture {
+                shown: None,
                 crop: [1, 0, 0, 0],
                 ..pic("/ppt/media/image1.png", b"x")
             }),
