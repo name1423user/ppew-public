@@ -98,7 +98,7 @@ pub const FREETEXT_SIZE: f32 = 12.0;
 const FONT_NAME: &str = "NotoSansJP-Regular";
 
 /// 手書き1注釈の線数の上限。
-pub const MAX_INK_STROKES: usize = 256;
+pub const MAX_INK_STROKES: usize = 4096;
 /// 手書き1注釈の点数（全部の線の合計）の上限。
 pub const MAX_INK_POINTS: usize = 65536;
 

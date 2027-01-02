@@ -428,3 +428,31 @@ fn view_says_when_annotations_are_left_unread() {
     assert_eq!(cut(4096), (4096, false));
     assert_eq!(cut(4097), (4096, true));
 }
+
+#[test]
+fn long_notes_and_many_strokes_are_read_and_over_the_limit_is_reported() {
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let read = |a: lopdf::Dictionary| {
+        let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+        let first = doc.get_pages()[&1];
+        let id = doc.add_object(a);
+        let page = doc.get_dictionary_mut(first).unwrap();
+        page.set("Annots", vec![Object::from(id)]);
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let (list, _, cut) = load_annotations_for_view(&data, None, &Limits::default()).unwrap();
+        (list.len(), cut)
+    };
+    let note = |len: usize| {
+        dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => n(&[0, 0, 9, 9]),
+        "Contents" => Object::string_literal("a".repeat(len)) }
+    };
+    assert_eq!(read(note(70_000)), (1, false));
+    assert_eq!(read(note((1 << 20) + 1)), (0, true));
+    let strokes: Vec<Object> = (0..300).map(|_| n(&[1, 1, 2, 2])).collect();
+    assert_eq!(
+        read(dictionary! { "Type" => "Annot", "Subtype" => "Ink",
+        "Rect" => n(&[0, 0, 9, 9]), "InkList" => strokes }),
+        (1, false)
+    );
+}

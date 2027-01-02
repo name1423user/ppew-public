@@ -24,6 +24,8 @@ pub const MAX_LOADED_ANNOTATIONS: usize = 4096;
 pub(super) const OURS: &str = "PPEWMade";
 /// 透明度を重ねた外観の、元の外観を包んだ物の参照。
 pub(crate) const INNER: &str = "PPEWInner";
+/// 読み込む本文の合計の上限（多くの注釈が1つの長い文字列を指しても、メモリを使い切らないように）。
+const MAX_TOTAL_TEXT: usize = 64 << 20;
 /// 隠し・表示しない・読み取り専用・ロックの旗。
 const SKIP_FLAGS: i64 = 2 | 32 | 64 | 128;
 
@@ -311,10 +313,28 @@ pub fn load_annotations_with_password(
     Ok(entries(&open_with_password(data, password, limits)?, limits)?.0)
 }
 
+/// [`read`] が大きさの上限で読まなかった物か。
+fn too_big(doc: &Document, d: &Dictionary) -> bool {
+    let long = get(doc, d, b"Contents")
+        .and_then(|o| o.as_str().ok())
+        .is_some_and(|b| b.len() > MAX_VALUE_LEN);
+    let ink = get(doc, d, b"InkList")
+        .and_then(|o| o.as_array().ok())
+        .is_some_and(|a| {
+            let points = a
+                .iter()
+                .filter_map(|s| resolve(doc, s).as_array().ok())
+                .map(|s| s.len() / 2);
+            a.len() > MAX_INK_STROKES || points.sum::<usize>() > MAX_INK_POINTS
+        });
+    long || ink
+}
+
 /// (読めた注釈, 上限で読み切れなかった物があるか)。
 fn entries(doc: &Document, limits: &Limits) -> Result<(Vec<Entry<Annotation>>, bool), SaveError> {
     guard(|| {
         let mut out = Vec::new();
+        let (mut text_left, mut skipped) = (MAX_TOTAL_TEXT, false);
         let mut seen = HashSet::new();
         // 同じ配列を多くのページが共有しても、調べる量を抑える。
         let mut budget = limits.max_objects;
@@ -328,8 +348,16 @@ fn entries(doc: &Document, limits: &Limits) -> Result<(Vec<Entry<Annotation>>, b
                 if !seen.insert(id) {
                     continue;
                 }
-                let value = doc.get_dictionary(id).ok().and_then(|d| read(doc, d, page));
+                let Ok(d) = doc.get_dictionary(id) else {
+                    continue;
+                };
+                let value = read(doc, d, page);
+                skipped |= value.is_none() && too_big(doc, d);
                 if let Some(value) = value {
+                    let Some(left) = text_left.checked_sub(value.contents.len()) else {
+                        return Ok((out, true));
+                    };
+                    text_left = left;
                     if out.len() >= MAX_LOADED_ANNOTATIONS {
                         return Ok((out, true));
                     }
@@ -337,7 +365,7 @@ fn entries(doc: &Document, limits: &Limits) -> Result<(Vec<Entry<Annotation>>, b
                 }
             }
         }
-        Ok((out, false))
+        Ok((out, skipped))
     })
     .map_err(SaveError::from)
 }

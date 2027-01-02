@@ -307,7 +307,7 @@ fn values_stamp_size_border_and_centering() {
 #[test]
 fn values_shape_line_and_stamp_check_kind_and_contents_independently() {
     let l = Limits::default();
-    let long = "a".repeat(64 * 1024 + 1);
+    let long = "a".repeat(ppew_pdfcore::model::MAX_VALUE_LEN + 1);
     let orig = fx::text_en();
     // 種類が違う（中身は正しい）。
     let note = ann(AnnotationKind::Note, [0.0, 0.0, 10.0, 10.0]);

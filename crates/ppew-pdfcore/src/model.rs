@@ -11,7 +11,7 @@ use crate::save::Annotation;
 /// 名前の長さの上限（バイト）。
 pub const MAX_NAME_LEN: usize = 256;
 /// 値・メモの長さの上限（バイト）。
-pub const MAX_VALUE_LEN: usize = 64 * 1024;
+pub const MAX_VALUE_LEN: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelError {
@@ -396,9 +396,9 @@ mod tests {
 
     #[test]
     fn limits_and_messages_pinned() {
-        assert_eq!(MAX_VALUE_LEN, 65536);
-        assert!(check_len(&"a".repeat(65536)).is_ok());
-        assert_eq!(check_len(&"a".repeat(65537)), Err(ModelError::TooLong));
+        assert_eq!(MAX_VALUE_LEN, 1_048_576);
+        assert!(check_len(&"a".repeat(MAX_VALUE_LEN)).is_ok());
+        assert_eq!(check_len(&"a".repeat(MAX_VALUE_LEN + 1)), Err(ModelError::TooLong));
         assert_eq!(
             ModelError::PageOutOfRange { page: 3, count: 2 }.to_string(),
             "ページ番号 3 は範囲外です（全 2 ページ）"
