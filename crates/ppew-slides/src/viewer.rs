@@ -1128,6 +1128,19 @@ impl Viewer {
             return;
         }
         let editing_text = matches!(&self.phase, Phase::Ready(d) if d.text.is_some());
+        // 紙に焦点がある時の Tab / Shift+Tab は、図形を順に選ぶ（PowerPoint と同じ）。
+        if ks.key == "tab"
+            && !m.secondary(cx)
+            && !m.control
+            && !m.alt
+            && self.line.is_none()
+            && !editing_text
+            && self.focus.is_focused(window)
+            && self.select_next_shape(m.shift, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let common = common_key(
             &ks.key,
             m.secondary(cx),
@@ -1446,6 +1459,39 @@ impl Viewer {
             self.go(i, cx);
         }
         cx.notify();
+    }
+
+    /// Tab で次の図形（`back` なら前）を選ぶ。端まで来たら選択を外して偽を返し、焦点の移動に任せる
+    /// （キーボードで道具へ行けなくならないように）。
+    fn select_next_shape(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        if self.reading() {
+            return false;
+        }
+        let Phase::Ready(doc) = &mut self.phase else {
+            return false;
+        };
+        let Some(slide) = doc.presentation.slides.get(doc.current) else {
+            return false;
+        };
+        let all: Vec<usize> = (0..slide.shapes.len())
+            .filter(|&i| !slide.shapes[i].inherited)
+            .collect();
+        let now = doc
+            .selection
+            .shapes
+            .last()
+            .and_then(|s| all.iter().position(|i| i == s));
+        let next = match now {
+            None if back => return false,
+            None => all.first(),
+            Some(at) if back => at.checked_sub(1).and_then(|at| all.get(at)),
+            Some(at) => all.get(at + 1),
+        };
+        doc.cells = None;
+        doc.selection.shapes = next.copied().into_iter().collect();
+        self.list_active = false;
+        cx.notify();
+        next.is_some()
     }
 
     /// 中央のスライドの白地の位置（論理ピクセルの 左, 上, 右, 下）。

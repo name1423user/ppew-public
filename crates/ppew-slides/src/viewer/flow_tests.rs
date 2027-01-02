@@ -2510,3 +2510,23 @@ fn dragging_a_slide_to_the_edge_scrolls_the_list() {
     assert!(y < px(0.), "{y:?}");
     app.cx.simulate_mouse_up(to, MouseButton::Left, none);
 }
+
+/// キーボードだけで図形を選べる（83）。端まで行くと外れて、道具へ移れる。
+#[test]
+fn tab_selects_shapes_one_by_one() {
+    let mut app = App::new("shape-tab");
+    let count = app.shapes();
+    let selected = |app: &App| app.doc(|d| d.selection.shapes.clone());
+    app.update(|v, w, cx| w.focus(&v.focus, cx));
+    app.keys("tab");
+    assert_eq!(selected(&app), [0]);
+    app.keys("tab");
+    assert_eq!(selected(&app), [1]);
+    app.keys("shift-tab");
+    assert_eq!(selected(&app), [0]);
+    for _ in 0..count {
+        app.keys("tab");
+    }
+    assert!(selected(&app).is_empty());
+    assert!(!app.update(|v, w, _| v.focus.is_focused(w)));
+}
