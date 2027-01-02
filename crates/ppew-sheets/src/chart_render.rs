@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ppew_core::chart::chart_display_list;
+use ppew_core::chart::chart_display_list_with_axis_titles;
 use ppew_core::display_list::{DisplayItem, DisplayList, ImageId, Paint, Point, Size};
 use ppew_core::layout::{FontSystem, UNSUPPORTED_CHART};
 use ppew_core::model::Color;
@@ -269,7 +269,8 @@ pub fn build_view(c: SheetChart, ca: &Axis, ra: &Axis, fonts: &mut FontSystem) -
                 width: r.w * PT_PER_PX,
                 height: r.h * PT_PER_PX,
             };
-            match chart_display_list(chart, size, fonts) {
+            let titles = c.axis_titles.each_ref().map(Option::as_deref);
+            match chart_display_list_with_axis_titles(chart, size, fonts, titles) {
                 Some(mut list) => {
                     if !c.gridlines {
                         drop_gridlines(&mut list);
@@ -526,6 +527,7 @@ mod tests {
             part: String::new(),
             content: ChartContent::Chart(chart),
             gridlines: true,
+            axis_titles: Default::default(),
         };
         let mut fonts = FontSystem::bundled_only();
         let v = build_view(c, &ca, &ra, &mut fonts);
@@ -539,6 +541,7 @@ mod tests {
             part: String::new(),
             content: ChartContent::Broken,
             gridlines: false,
+            axis_titles: Default::default(),
         };
         assert!(matches!(
             build_view(broken, &ca, &ra, &mut fonts).body,
@@ -564,6 +567,7 @@ mod tests {
                     ..Default::default()
                 }),
                 gridlines,
+                axis_titles: Default::default(),
             };
             let Body::List(list) = build_view(c, &ca, &ra, &mut fonts).body else {
                 panic!("棒グラフは描ける");

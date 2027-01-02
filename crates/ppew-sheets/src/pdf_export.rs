@@ -1607,6 +1607,7 @@ mod tests {
                 ..Default::default()
             }),
             gridlines: true,
+            axis_titles: Default::default(),
         };
         let views = vec![build_view(
             chart,

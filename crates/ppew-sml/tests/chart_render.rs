@@ -48,6 +48,7 @@ mod chart_render {
             part,
             content,
             gridlines: false,
+            axis_titles: Default::default(),
         }
     }
 

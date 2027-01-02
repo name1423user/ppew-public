@@ -1740,6 +1740,7 @@ mod tests {
                 part: String::new(),
                 content: ChartContent::Broken,
                 gridlines: false,
+                axis_titles: Default::default(),
             },
             refs: vec![SeriesRefs {
                 val: Some("Sheet1!$B$2:$B$3".into()),

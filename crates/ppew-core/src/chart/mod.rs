@@ -43,8 +43,18 @@ pub fn chart_display_list(
     size: Size,
     fonts: &mut FontSystem,
 ) -> Option<DisplayList> {
+    chart_display_list_with_axis_titles(chart, size, fonts, [None, None])
+}
+
+/// `chart_display_list` に下の軸・左の軸のタイトルを足したもの（円には軸が無いので出さない）。
+pub fn chart_display_list_with_axis_titles(
+    chart: &Chart,
+    size: Size,
+    fonts: &mut FontSystem,
+    axis_titles: [Option<&str>; 2],
+) -> Option<DisplayList> {
     let mut b = Builder::new(size);
-    layout_chart(&mut b, fonts, chart, size).then_some(b.list)
+    layout_titled(&mut b, fonts, chart, size, axis_titles).then_some(b.list)
 }
 
 /// 描ける種類なら描いて `true`。描けない種類は何も足さず `false`（呼び出し側が枠を描く）。
@@ -53,6 +63,16 @@ pub(crate) fn layout_chart(
     fonts: &mut FontSystem,
     chart: &Chart,
     size: Size,
+) -> bool {
+    layout_titled(b, fonts, chart, size, [None, None])
+}
+
+fn layout_titled(
+    b: &mut Builder,
+    fonts: &mut FontSystem,
+    chart: &Chart,
+    size: Size,
+    axis_titles: [Option<&str>; 2],
 ) -> bool {
     if matches!(chart.kind, ChartKind::Unsupported(_)) {
         return false;
@@ -115,10 +135,46 @@ pub(crate) fn layout_chart(
     } else if shown {
         legend(b, fonts, &entries, w, bottom, pt_size);
     }
+    if chart.kind == ChartKind::Pie {
+        pie(b, fonts, chart, (PAD, top, w - PAD, bottom), pt_size);
+        return true;
+    }
+    // 軸のタイトルの分だけ、図を下と左からよける。
+    let [x, y] = axis_titles.map(|t| t.filter(|t| !t.is_empty()));
+    let th = pt_size * 1.8;
+    let bottom = if x.is_some() { bottom - th } else { bottom };
+    let left = if y.is_some() { th } else { 0.0 };
+    if let Some(t) = x {
+        let r = (left + PAD, bottom, w - left - PAD * 2.0, th);
+        label(b, fonts, t, r, Align::Center, pt_size);
+    }
+    if let Some(t) = y {
+        // 左下を起点に反時計回りに90度。
+        b.push(DisplayItem::PushTransform(Affine([
+            0.0,
+            -1.0,
+            1.0,
+            0.0,
+            PAD / 2.0,
+            bottom,
+        ])));
+        label(
+            b,
+            fonts,
+            t,
+            (0.0, 0.0, bottom - top, th),
+            Align::Center,
+            pt_size,
+        );
+        b.push(DisplayItem::Pop);
+        b.push(DisplayItem::PushTransform(Affine::translate(left, 0.0)));
+    }
     match chart.kind {
-        ChartKind::Pie => pie(b, fonts, chart, (PAD, top, w - PAD, bottom), pt_size),
-        ChartKind::Scatter => scatter(b, fonts, chart, w, top, bottom, pt_size),
-        _ => category_chart(b, fonts, chart, w, top, bottom, pt_size),
+        ChartKind::Scatter => scatter(b, fonts, chart, w - left, top, bottom, pt_size),
+        _ => category_chart(b, fonts, chart, w - left, top, bottom, pt_size),
+    }
+    if y.is_some() {
+        b.push(DisplayItem::Pop);
     }
     true
 }
@@ -748,6 +804,35 @@ fn label(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn axis_titles_are_drawn_and_make_room() {
+        let chart = Chart {
+            kind: ChartKind::Bar,
+            series: vec![ChartSeries {
+                values: vec![Some(1.0)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let size = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        let mut fonts = FontSystem::bundled_only();
+        let mut count = |t: [Option<&str>; 2]| {
+            let list = chart_display_list_with_axis_titles(&chart, size, &mut fonts, t);
+            let items = list.map(|l| l.items).unwrap_or_default();
+            let n = |f: fn(&DisplayItem) -> bool| items.iter().filter(|i| f(i)).count();
+            (
+                n(|i| matches!(i, DisplayItem::Glyphs { .. })),
+                n(|i| matches!(i, DisplayItem::PushTransform(a) if a.0[1] == -1.0)),
+            )
+        };
+        let (plain, _) = count([None, None]);
+        let (titled, turned) = count([Some("XTITLE"), Some("YTITLE")]);
+        assert_eq!((titled, turned), (plain + 2, 1));
+    }
 
     #[test]
     fn nice_axis_steps() {
