@@ -389,7 +389,8 @@ impl PdfApp {
                         .border_1()
                         .border_color(if active {
                             APP.accent
-                        } else if tint {
+                        } else if tint || solid {
+                            // 記入した欄は白で下の見た目を隠すので、枠を描き直す。
                             gpui::rgba(0x00000033)
                         } else {
                             gpui::rgba(0x00000000)
