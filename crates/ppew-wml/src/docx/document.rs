@@ -689,7 +689,10 @@ pub(crate) const MATH_PARTS: [&str; 10] = [
 
 /// 足した記号はランの文字に入る。保存は元の XML のままで、直した段落は断る（`save/body.rs`）。
 fn math_part(c: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collect) {
-    let pr = c.children.iter().find(|k| k.name.ends_with("Pr") && k.name != "ctrlPr");
+    let pr = c
+        .children
+        .iter()
+        .find(|k| k.name.ends_with("Pr") && k.name != "ctrlPr");
     let chr = |name: &str, default: &str| {
         let v = pr.and_then(|p| p.child(name)?.attr("val"));
         v.unwrap_or(default).to_string()
@@ -715,8 +718,12 @@ fn math_part(c: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collect) 
         let (mut before, mut after) = (String::new(), "");
         match (c.name.as_str(), part.name.as_str()) {
             ("f", "num" | "den") if wrap => (before, after) = ("(".into(), ")"),
-            ("sSup" | "sSubSup", "sup") | ("limUpp", "lim") | ("nary", "sup") => before = "^".into(),
-            ("sSub" | "sSubSup", "sub") | ("limLow", "lim") | ("nary", "sub") => before = "_".into(),
+            ("sSup" | "sSubSup", "sup") | ("limUpp", "lim") | ("nary", "sup") => {
+                before = "^".into()
+            }
+            ("sSub" | "sSubSup", "sub") | ("limLow", "lim") | ("nary", "sub") => {
+                before = "_".into()
+            }
             _ => {}
         }
         if matches!(before.as_str(), "^" | "_") && wrap {
@@ -1038,6 +1045,12 @@ fn parse_image(d: &Node, source: &Source) -> Option<Image> {
         rel_id: a.find("blip").and_then(|b| b.attr("embed")).map(Into::into),
         wrap,
         size: emu(ext, "cx").zip(emu(ext, "cy")),
+        crop: ["l", "t", "r", "b"].map(|k| {
+            let v = a
+                .find("srcRect")
+                .and_then(|s| s.attr(k)?.trim().parse().ok());
+            v.unwrap_or(0).clamp(-1_000_000, 100_000)
+        }),
         offset: if anchor {
             off("positionH").zip(off("positionV"))
         } else {
@@ -1269,7 +1282,11 @@ mod tests {
             r("c")
         );
         let delim = format!("<m:d><m:e>{}</m:e></m:d>", r("x"));
-        let sup = format!("<m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup>", r("y"), r("2"));
+        let sup = format!(
+            "<m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup>",
+            r("y"),
+            r("2")
+        );
         let x = format!(
             "<w:document xmlns:w=\"w\" xmlns:m=\"m\"><w:body><w:p><m:oMath>{frac}{delim}{sup}</m:oMath></w:p></w:body></w:document>"
         );

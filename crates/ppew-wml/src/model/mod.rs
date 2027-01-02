@@ -1094,6 +1094,8 @@ pub struct Image {
     pub size: Option<(u64, u64)>,
     /// 浮動の位置（EMU。`positionH`・`positionV` の `posOffset`）。
     pub offset: Option<(i64, i64)>,
+    /// 切り抜き（左・上・右・下。各辺 1/1000 %、`a:srcRect` そのまま）。
+    pub crop: [i32; 4],
     /// 画像の部品名（rels をたどった先。外部の Target は `None`）。
     pub part: Option<String>,
     pub placement: ImagePlacement,

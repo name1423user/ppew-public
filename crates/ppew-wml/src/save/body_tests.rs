@@ -346,8 +346,7 @@ fn rpr_change_goes_into_the_run() {
 
 #[test]
 fn text_in_a_formula_paragraph_is_not_rewritten() {
-    let xml =
-        "<w:p><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num></m:f></m:oMath></w:p>";
+    let xml = "<w:p><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num></m:f></m:oMath></w:p>";
     let raw = parse_raw(xml.as_bytes()).unwrap();
     let o = para(0, vec![run("a/", 0)]);
     let dec = Decisions::default();

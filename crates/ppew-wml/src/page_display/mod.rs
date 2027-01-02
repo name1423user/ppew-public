@@ -19,9 +19,9 @@ use crate::cell_edit::CellAt;
 use crate::fields::{substitute, value_at};
 use crate::model::HIGHLIGHTS;
 use crate::model::{
-    Align, Block as DocBlock, Border, CellLook, CellVAlign, Document, Face, Field, FieldMark, HeaderFooter,
-    HeaderFooterKind, HeaderFooterScope, ParaBorders, ParaProps, Paragraph, Run, Section,
-    SectionBreak, Style, Table, VertAlign, Wrap,
+    Align, Block as DocBlock, Border, CellLook, CellVAlign, Document, Face, Field, FieldMark,
+    HeaderFooter, HeaderFooterKind, HeaderFooterScope, ParaBorders, ParaProps, Paragraph, Run,
+    Section, SectionBreak, Style, Table, VertAlign, Wrap,
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
@@ -159,6 +159,42 @@ impl BodyLayout {
     }
 }
 
+/// 画像1枚。切り抜きがあれば、`origin`・`size` の枠に残す部分だけが入るように広げて切り抜く。
+fn push_image(
+    out: &mut Vec<DisplayItem>,
+    images: &mut Vec<Arc<[u8]>>,
+    data: &Arc<[u8]>,
+    origin: Point,
+    size: Size,
+    crop: [i32; 4],
+) {
+    let [l, t, r, b] = crop.map(|v| v as f32 / 100_000.0);
+    let full = Size {
+        width: size.width / (1.0 - l - r).max(0.001),
+        height: size.height / (1.0 - t - b).max(0.001),
+    };
+    if crop != [0; 4] {
+        out.push(DisplayItem::PushClip(rect(
+            origin.x,
+            origin.y,
+            size.width,
+            size.height,
+        )));
+    }
+    out.push(DisplayItem::Image {
+        image: ImageId(images.len() as u32),
+        origin: Point {
+            x: origin.x - l * full.width,
+            y: origin.y - t * full.height,
+        },
+        size: full,
+    });
+    images.push(data.clone());
+    if crop != [0; 4] {
+        out.push(DisplayItem::Pop);
+    }
+}
+
 /// ブロック `block` の置かれた所を基準に描く画像（pt）。
 struct Picture {
     block: usize,
@@ -167,6 +203,7 @@ struct Picture {
     x: f32,
     y: f32,
     size: Size,
+    crop: [i32; 4],
     /// 本文より後ろに描く（背面・回り込み）。
     behind: bool,
     /// 画面で掴める本文の画像（`Document::body` の番号・ランの番号）。背面の画像は文字を優先して掴まない。
@@ -232,6 +269,7 @@ struct CellFigure {
     flow: bool,
     behind: bool,
     data: Option<Arc<[u8]>>,
+    crop: [i32; 4],
 }
 
 /// 配置済みのヘッダーまたはフッター（本文の幅で折り返す）。
@@ -595,6 +633,7 @@ fn layout_pass(
                         pictures.push(Picture {
                             block,
                             data,
+                            crop: fig.crop,
                             x,
                             y,
                             size,
@@ -972,6 +1011,7 @@ struct Figure {
     offset: Option<(i64, i64)>,
     /// 中身が無い（外部・読めない）図は場所だけ取る。
     data: Option<Arc<[u8]>>,
+    crop: [i32; 4],
 }
 
 impl Figure {
@@ -1023,6 +1063,7 @@ fn stacked_figures(
                 flow,
                 behind: !matches!(fig.wrap, Wrap::InFront) && !flow,
                 data: fig.data,
+                crop: fig.crop,
             }
         })
         .collect();
@@ -1050,6 +1091,7 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
         size: img.size.unwrap_or_default(),
         offset: img.offset,
         data: img.part.as_ref().and_then(|p| doc.media.get(p)).cloned(),
+        crop: img.crop,
     });
     let new = p
         .runs
@@ -1063,6 +1105,7 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
             size: (img.cx, img.cy),
             offset: edit.and_then(|e| e.offset),
             data: Some(Arc::from(img.bytes.as_slice())),
+            crop: [0; 4],
         });
     loaded.chain(new)
 }
@@ -1635,12 +1678,7 @@ fn table_items(
             for &(para, i, origin) in &figures {
                 let f = &part.cell.paras[para].figures[i];
                 if let Some(data) = f.data.as_ref().filter(|_| f.behind == behind) {
-                    out.push(DisplayItem::Image {
-                        image: ImageId(images.len() as u32),
-                        origin,
-                        size: f.size,
-                    });
-                    images.push(data.clone());
+                    push_image(out, images, data, origin, f.size, f.crop);
                 }
             }
         };
@@ -1922,12 +1960,7 @@ fn picture_items(
         if p.behind != behind {
             continue;
         }
-        out.push(DisplayItem::Image {
-            image: ImageId(images.len() as u32),
-            origin,
-            size: p.size,
-        });
-        images.push(p.data.clone());
+        push_image(out, images, &p.data, origin, p.size, p.crop);
     }
 }
 
@@ -2035,20 +2068,12 @@ fn header_footer_items(
             }
             for f in &p.figures {
                 let Some(data) = &f.data else { continue };
-                let item = DisplayItem::Image {
-                    image: ImageId(images.len() as u32),
-                    origin: Point {
-                        x: g.margins[3] + f.x,
-                        y: f.y + if f.flow { y } else { top },
-                    },
-                    size: f.size,
+                let origin = Point {
+                    x: g.margins[3] + f.x,
+                    y: f.y + if f.flow { y } else { top },
                 };
-                images.push(data.clone());
-                if f.behind {
-                    behind.push(item);
-                } else {
-                    out.push(item);
-                }
+                let to = if f.behind { &mut *behind } else { &mut *out };
+                push_image(to, images, data, origin, f.size, f.crop);
             }
             y += p.figures_height;
         }
@@ -2653,5 +2678,35 @@ mod tests {
         assert_eq!((n, t.as_str()), (2, "あxyいう"));
         assert_eq!(strokes(&d, RevisionView::Final), (0, "あいう".into()));
         assert_eq!(strokes(&d, RevisionView::Original), (0, "あxy".into()));
+    }
+}
+
+#[cfg(test)]
+mod crop_tests {
+    use super::*;
+
+    #[test]
+    fn a_cropped_picture_shows_only_the_kept_part() {
+        let (mut out, mut images) = (vec![], vec![]);
+        let at = Point { x: 10.0, y: 20.0 };
+        let size = Size {
+            width: 50.0,
+            height: 40.0,
+        };
+        let data: Arc<[u8]> = Arc::from([0u8].as_slice());
+        push_image(
+            &mut out,
+            &mut images,
+            &data,
+            at,
+            size,
+            [25_000, 0, 25_000, 0],
+        );
+        assert!(matches!(out[0], DisplayItem::PushClip(_)));
+        let DisplayItem::Image { origin, size, .. } = out[1] else {
+            panic!()
+        };
+        assert_eq!((origin.x, size.width, size.height), (-15.0, 100.0, 40.0));
+        assert!(matches!(out[2], DisplayItem::Pop));
     }
 }

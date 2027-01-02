@@ -35,6 +35,7 @@ fn editor() -> Editor {
         Block::Paragraph(second),
     ];
     d.images = vec![Image {
+        crop: [0; 4],
         rel_id: None,
         wrap: Wrap::Inline,
         size: None,

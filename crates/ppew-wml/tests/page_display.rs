@@ -138,6 +138,7 @@ fn layout_body_uses_section_vertical_distance_and_figures() {
         },
     }];
     d.images = vec![Image {
+        crop: [0; 4],
         rel_id: None,
         wrap: Wrap::TopAndBottom,
         size: Some((0, 127000)),
@@ -397,6 +398,7 @@ fn images_are_drawn_inline_and_floating() {
     use ppew_wml::model::{Align, Image, ImagePlacement, NewImage, Source, Wrap};
     let mut d = doc(&["あ", "い"]);
     let image = |wrap, offset| Image {
+        crop: [0; 4],
         rel_id: None,
         wrap,
         size: Some((127_0000, 63_5000)), // 100 x 50pt
