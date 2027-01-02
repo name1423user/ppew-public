@@ -2529,6 +2529,7 @@ impl PdfApp {
     /// 印刷（⌘P）: 未保存の変更を含む写しを一時フォルダに書き、閲覧ソフトで開く。元のファイルは書かない。
     fn print(&mut self, cx: &mut Context<Self>) {
         self.print_error = None;
+        self.error = None;
         cx.notify();
         // 書いている最中は、記入の差分が取れない。
         if self.saving || self.writing {
