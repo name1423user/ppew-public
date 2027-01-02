@@ -515,6 +515,7 @@ impl Render for Viewer {
             .children(self.context_menu_view(cx))
             .children(self.palette_view(cx))
             .children(self.report_view(cx))
+            .children(self.practice_ask_view(cx))
             .children(self.tidy_view(cx))
             .children(self.preflight_view(cx))
             .children(self.close_dialog(cx))

@@ -449,6 +449,9 @@ pub struct Viewer {
     versions: Option<versions::Versions>,
     /// 開いている「練習の記録」と「ばらつきをそろえる」。
     report: Option<practice::Report>,
+    /// 練習中の計測と、途中でやめた時に残すか聞いている記録。
+    practice_run: Option<Rc<std::cell::RefCell<ppew_slides::practice::Recorder>>>,
+    practice_ask: Option<Vec<(usize, u32)>>,
     tidy: Option<tidy::Tidy>,
     /// 開いている「出す前の点検」の一覧（UX-02）。
     preflight: Option<Vec<ppew_slides::preflight::Finding>>,
@@ -555,6 +558,8 @@ impl Viewer {
             discarded: false,
             versions: None,
             report: None,
+            practice_run: None,
+            practice_ask: None,
             tidy: None,
             preflight: None,
             preview: None,
@@ -710,6 +715,8 @@ impl Viewer {
         self.line = None;
         self.versions = None;
         self.report = None;
+        self.practice_run = None;
+        self.practice_ask = None;
         self.tidy = None;
         self.preflight = None;
         self.mode = Mode::Edit;
@@ -1084,6 +1091,13 @@ impl Viewer {
                 } else {
                     self.reload_answer(ppew_slides::external::ReloadChoice::SaveAs, window, cx);
                 }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.practice_ask.is_some() {
+            if ks.key == "escape" {
+                self.answer_partial_practice(false, window, cx);
             }
             cx.stop_propagation();
             return;
@@ -1892,6 +1906,7 @@ impl Viewer {
         // 発表で復号した写真も、次の描き直しで捨てる。
         self.released_for = 0;
         window.focus(&self.focus, cx);
+        self.ask_partial_practice(window, cx);
         cx.notify();
     }
 }

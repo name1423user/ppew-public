@@ -37,6 +37,7 @@ pub struct Recorder {
     since: Instant,
     spent: BTreeMap<usize, Duration>,
     done: bool,
+    finished: bool,
 }
 
 impl Recorder {
@@ -46,6 +47,7 @@ impl Recorder {
             since: now,
             spent: BTreeMap::new(),
             done: false,
+            finished: false,
         }
     }
 
@@ -59,12 +61,26 @@ impl Recorder {
         self.current = slide;
         let finished = ended && !self.done;
         self.done = ended;
-        finished.then(|| {
-            self.spent
-                .iter()
-                .map(|(&i, d)| (i, d.as_secs_f64().round() as u32))
-                .collect()
-        })
+        self.finished |= finished;
+        finished.then(|| self.seconds())
+    }
+
+    fn seconds(&self) -> Vec<(usize, u32)> {
+        self.spent
+            .iter()
+            .map(|(&i, d)| (i, d.as_secs_f64().round() as u32))
+            .collect()
+    }
+
+    /// 途中でやめた練習の、そこまでの秒。最後まで進んだ後や、1秒に満たないときは無し。
+    pub fn partial(&mut self, now: Instant) -> Option<Vec<(usize, u32)>> {
+        if self.finished {
+            return None;
+        }
+        *self.spent.entry(self.current).or_default() += now.duration_since(self.since);
+        self.since = now;
+        let spent = self.seconds();
+        spent.iter().any(|&(_, s)| s > 0).then_some(spent)
     }
 }
 
@@ -175,6 +191,19 @@ mod tests {
         assert_eq!(r.tick(1, true, at(60)), None);
         assert_eq!(r.tick(1, false, at(70)), None);
         assert_eq!(r.tick(1, true, at(71)), Some(vec![(0, 12), (1, 9)]));
+    }
+
+    #[test]
+    fn practice_stopped_midway_keeps_the_time_spent() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut r = Recorder::new(0, t);
+        r.tick(1, false, at(5));
+        assert_eq!(r.partial(at(8)), Some(vec![(0, 5), (1, 3)]));
+        assert_eq!(Recorder::new(0, t).partial(t), None);
+        let mut done = Recorder::new(0, t);
+        done.tick(0, true, at(4));
+        assert_eq!(done.partial(at(9)), None);
     }
 
     #[test]
