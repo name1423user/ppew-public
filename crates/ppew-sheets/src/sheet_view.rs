@@ -279,6 +279,26 @@ struct Pick {
     dragging: bool,
 }
 
+/// 入力中の窓の1行と、上下の余白・枠の高さ（px。置く向きを決める見積もり）。
+const POPUP_ROW: f32 = 20.0;
+const POPUP_PAD: f32 = 10.0;
+
+impl Popup {
+    fn height(&self) -> f32 {
+        let lines = match self {
+            Popup::Suggest(names, _) => names.len(),
+            Popup::Hint(_) => 1,
+            // 幅 240px に日本語が16字ほど。
+            Popup::Message(title, text) => [title, text]
+                .iter()
+                .flat_map(|s| s.lines())
+                .map(|l| l.chars().count().div_ceil(16).max(1))
+                .sum(),
+        };
+        lines as f32 * POPUP_ROW + POPUP_PAD
+    }
+}
+
 /// 関数の候補の窓に一度に出す数。
 const MENU_ROWS: usize = 10;
 
@@ -1251,6 +1271,27 @@ impl Book {
 
     /// 窓を出す位置（表の左上から）: 編集中（していなければ選んでいる）セルの左下。
     /// 別のシートの式を編集しているときは表の左上。
+    ///
+    /// `popup_place` はこれを画面の px にして、下に入らなければセルの上に向ける:
+    /// (左, 下向きなら窓の上端・上向きなら窓の下端, 上向きか)。編集していないセルが見えなければ None。
+    pub fn popup_place(&self, p: &Popup, view: (f32, f32), z: f32) -> Option<(f32, f32, bool)> {
+        let (x, bottom) = self.popup_at();
+        let other = self.edit.as_ref().is_some_and(|e| e.sheet != self.active);
+        let (r, c) = self.edit.as_ref().map_or(self.state.sel, |e| e.at);
+        if self.edit.is_none() {
+            self.range_box((r, c, r, c), 0, view)
+                .filter(|b| b.w > 0.0 && b.h > 0.0)?;
+        }
+        let top = if other {
+            bottom
+        } else {
+            bottom - self.src().row_axis().size(r)
+        };
+        let below = (view.1 - bottom) * z;
+        let above = p.height() > below && (top - HDR_H) * z > below;
+        Some((x * z, if above { top } else { bottom } * z, above))
+    }
+
     pub fn popup_at(&self) -> (f32, f32) {
         let fallback = (HDR_W, HDR_H);
         let (r, c) = match &self.edit {
@@ -4046,6 +4087,29 @@ mod tests {
         assert!(!b.pick_click((2, 2), false));
         assert!(!b.click_cell((2, 2), 1));
         assert_eq!((b.active, b.state.sel), (0, (11, 3)));
+    }
+
+    #[test]
+    fn formula_input_popup_goes_above_on_the_bottom_row() {
+        let mut b = fixture_book("calc_basic.xlsx");
+        let h = b.src().row_axis().size(0);
+        // 上の行は下へ、一番下に見えている行は上へ。
+        b.state.sel = (0, 0);
+        b.type_text(None, "=su");
+        let p = b.popup().unwrap_or_else(|| panic!("候補が出るはず"));
+        let (_, y, above) = b
+            .popup_place(&p, VP, 1.0)
+            .unwrap_or_else(|| panic!("置けるはず"));
+        assert_eq!((y, above), (HDR_H + h, false));
+        b.cancel_edit();
+        let last = 18;
+        b.state.sel = (last, 0);
+        b.type_text(None, "=su");
+        let (_, y, above) = b
+            .popup_place(&p, VP, 1.0)
+            .unwrap_or_else(|| panic!("置けるはず"));
+        assert!(above, "{y}");
+        assert_eq!(y, HDR_H + b.src().row_axis().start(last));
     }
 
     #[test]

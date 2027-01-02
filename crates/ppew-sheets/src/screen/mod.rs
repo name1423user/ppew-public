@@ -359,9 +359,9 @@ impl SheetsApp {
             selection: None,
             caret: 0,
         });
-        let popup_el = b.popup().map(|p| {
-            let at = b.popup_at();
-            popup(p, (at.0 * l.zoom, at.1 * l.zoom))
+        let popup_el = b.popup().and_then(|p| {
+            let at = b.popup_place(&p, l.view(), l.zoom)?;
+            Some(popup(p, at, l.grid_size.1))
         });
         let list_el = list_menu(b, l, &self.list_scroll, cx);
         let summary = ui_layout::summary_text(&rect, &ui_layout::summarize(b.src(), &rect));
