@@ -313,39 +313,53 @@ impl Viewer {
             Err(why) => return section.child(note(why)),
         };
         let grid = chart_grid(chart);
-        let cell_w = px(68.);
+        // 右の欄に収まる幅で、系列は2つずつの表に分けて下へ並べる（横に送らない）。
+        let cell_w = px(82.);
         let name = |s: String| {
             div()
-                .w(px(56.))
+                .w(px(68.))
                 .flex_none()
-                .truncate()
                 .text_size(px(11.))
                 .text_color(theme::TEXT_MUTED)
                 .child(s)
         };
-        let mut table = div().flex().flex_col().gap(px(2.)).child(
-            div()
-                .flex()
-                .gap(px(2.))
-                .child(name(String::new()))
-                .children(grid.headers.iter().map(|h| name(h.clone()).w(cell_w))),
-        );
-        for (r, (label, cells)) in grid.rows.into_iter().enumerate() {
-            let mut line = div().flex().items_center().gap(px(2.)).child(name(label));
-            for (c, cell) in cells.into_iter().enumerate() {
-                let value = cell.value.map(ins::format_num).unwrap_or_default();
-                line = line.child(div().flex().w(cell_w).flex_none().child(self.field_box(
-                    format!("chart-{r}-{c}"),
-                    cell.field,
-                    "",
-                    "",
-                    index,
-                    doc.current,
-                    value,
-                    cx,
-                )));
+        let mut table = div().flex().flex_col().gap(px(10.));
+        for first in (0..grid.headers.len().max(1)).step_by(2) {
+            let mut block = div().flex().flex_col().gap(px(2.)).child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .child(name(String::new()))
+                    .children(
+                        grid.headers
+                            .iter()
+                            .skip(first)
+                            .take(2)
+                            .map(|h| name(h.clone()).w(cell_w)),
+                    ),
+            );
+            for (r, (label, cells)) in grid.rows.iter().enumerate() {
+                let mut line = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(name(label.clone()));
+                for (c, cell) in cells.iter().enumerate().skip(first).take(2) {
+                    let value = cell.value.map(ins::format_num).unwrap_or_default();
+                    line = line.child(div().flex().w(cell_w).flex_none().child(self.field_box(
+                        format!("chart-{r}-{c}"),
+                        cell.field,
+                        "",
+                        "",
+                        index,
+                        doc.current,
+                        value,
+                        cx,
+                    )));
+                }
+                block = block.child(line);
             }
-            table = table.child(line);
+            table = table.child(block);
         }
         let (legend, grid_on) = (chart.show_legend, !chart.hide_gridlines);
         let mut options = side::pick().child(
@@ -366,7 +380,7 @@ impl Viewer {
         section
             .child(div().flex().child(options))
             .child(note("値を押して打ちます。Enter で下、Tab で隣へ"))
-            .child(div().id("chart-grid").overflow_x_scroll().child(table))
+            .child(table)
     }
 
     /// 何も選んでいないとき: スライドの背景・レイアウト・大きさ。
