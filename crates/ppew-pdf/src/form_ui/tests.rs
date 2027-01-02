@@ -437,14 +437,14 @@ fn form_ui_rotated_unchanged_field_keeps_the_page_appearance() {
     f.widgets[0].rotation = 90;
     f.widgets[0].has_appearance = true;
     let mut s = state(vec![f]);
-    assert!(s.keeps_appearance(0, 0, 0));
+    assert!(s.keeps_appearance(0, 0, 0, true));
     // 回転したページで欄も同じだけ回っていれば、画面では横書き。
-    assert!(!s.keeps_appearance(0, 0, 90));
+    assert!(!s.keeps_appearance(0, 0, 90, true));
     s.info.fields[0].widgets[0].has_appearance = false;
-    assert!(!s.keeps_appearance(0, 0, 0));
+    assert!(!s.keeps_appearance(0, 0, 0, true));
     s.info.fields[0].widgets[0].has_appearance = true;
     assert_eq!(s.set_text(0, EDIT, "w"), Ok(()));
-    assert!(!s.keeps_appearance(0, 0, 0));
+    assert!(!s.keeps_appearance(0, 0, 0, true));
 }
 
 #[test]
@@ -455,4 +455,17 @@ fn form_ui_an_over_limit_value_can_be_left_unchanged() {
     let mut s = state(vec![f]);
     assert_eq!(s.set_text(0, EDIT, "abc"), Ok(()));
     assert_eq!(s.set_text(0, EDIT, "abcd"), Err(Reject::TooLong));
+}
+
+#[test]
+fn form_ui_read_only_value_is_not_drawn_twice() {
+    let mut f = field("ro", FieldKind::Text, 0, [0.0; 4]);
+    f.read_only = true;
+    f.value = "12,800 yen".into();
+    f.widgets[0].has_appearance = true;
+    let mut s = state(vec![f]);
+    assert!(s.keeps_appearance(0, 0, 0, false));
+    // 見た目の無い欄は、値を重ねて出す。
+    s.info.fields[0].widgets[0].has_appearance = false;
+    assert!(!s.keeps_appearance(0, 0, 0, false));
 }

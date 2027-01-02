@@ -254,15 +254,24 @@ impl FormState {
         self.value(idx).replace("\r\n", "\n").replace('\r', "\n")
     }
 
-    /// 回転して描かれる欄は、触っていなければファイルの見た目をそのまま見せる（GPUI は文字を回せない）。
+    /// 値をファイルの見た目のまま見せるか（重ねて描くと二重になる）。触っていない欄のうち、
+    /// 直せない欄と、回転して描かれる欄（GPUI は文字を回せない）。
     /// shortcut: 書き換えた欄は横書きで重ねる。文字を回せるようになったら直す。
-    pub fn keeps_appearance(&self, idx: usize, widget: usize, page_rotation: i32) -> bool {
+    pub fn keeps_appearance(
+        &self,
+        idx: usize,
+        widget: usize,
+        page_rotation: i32,
+        editable: bool,
+    ) -> bool {
         self.info.fields.get(idx).is_some_and(|f| {
-            matches!(f.kind, FieldKind::Text | FieldKind::Choice)
-                && !self.values.contains_key(&f.name)
+            !self.values.contains_key(&f.name)
                 && !self.saved.contains_key(&f.name)
                 && f.widgets.get(widget).is_some_and(|w| {
-                    w.has_appearance && (w.rotation - page_rotation).rem_euclid(360) != 0
+                    w.has_appearance
+                        && (!editable
+                            || matches!(f.kind, FieldKind::Text | FieldKind::Choice)
+                                && (w.rotation - page_rotation).rem_euclid(360) != 0)
                 })
         })
     }
