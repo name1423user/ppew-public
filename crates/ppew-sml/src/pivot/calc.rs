@@ -672,7 +672,7 @@ pub fn build_cache(
         }
     }
     let n = fields.len();
-    let records = records
+    let records: Vec<Vec<CacheValue>> = records
         .into_iter()
         .map(|mut r| {
             r.truncate(width);
@@ -680,6 +680,24 @@ pub fn build_cache(
             r
         })
         .collect();
+    // 文字・日付のある列は、作った時から共有項目を持つ（Excel と同じ。フィルターの項目に出す）。
+    for (i, f) in fields.iter_mut().enumerate().take(width) {
+        let listed = records.iter().any(|r| {
+            matches!(
+                r.get(i),
+                Some(CacheValue::Text(_) | CacheValue::Date(_) | CacheValue::Bool(_))
+            )
+        });
+        if !listed {
+            continue;
+        }
+        let mut seen: HashSet<Key> = f.items.iter().map(key).collect();
+        for v in records.iter().filter_map(|r| r.get(i)) {
+            if seen.insert(key(v)) {
+                f.items.push(v.clone());
+            }
+        }
+    }
     let cache = PivotCache {
         part: old.part.clone(),
         source: old.source.clone(),

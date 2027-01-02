@@ -1014,6 +1014,39 @@ mod pivot {
         assert_eq!(wb.value(0, 5, 6), vt("2026/1/6"));
     }
 
+    /// 作ったばかりの表でも、文字の列はフィルターの項目を持つ。数の列は持たない（65）。
+    #[test]
+    fn pivot_new_table_lists_text_items() {
+        let mut wb = ppew_sml::new_workbook().unwrap();
+        for (r, row) in [["品", "数"], ["りんご", "2"], ["みかん", "3"]]
+            .into_iter()
+            .enumerate()
+        {
+            for (c, v) in row.into_iter().enumerate() {
+                wb.set_input(0, r as i32 + 1, c as i32 + 1, v).unwrap();
+            }
+        }
+        wb.apply(Edit::AddPivot {
+            source_sheet: 0,
+            source: (1, 1, 3, 2),
+            dest: PivotDest::Cell {
+                sheet: 0,
+                row: 3,
+                col: 6,
+            },
+            rows: vec![],
+            cols: vec![],
+            pages: vec![],
+            data: vec![],
+        })
+        .unwrap();
+        let items = [t("りんご"), t("みかん")];
+        assert_eq!(wb.pivots(0)[0].cache.fields[0].items, items);
+        assert_eq!(wb.pivots(0)[0].cache.fields[1].items, []);
+        let back = open_xlsx_bytes(&ppew_sml::save_xlsx_new(&wb).unwrap()).unwrap();
+        assert_eq!(back.pivots(0)[0].cache.fields[0].items, items);
+    }
+
     #[test]
     fn pivot_add_in_a_cell_builds_cache_and_output_and_undoes_in_one_step() {
         let orig = fixture();
