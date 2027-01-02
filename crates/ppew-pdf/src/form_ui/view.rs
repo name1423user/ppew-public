@@ -100,6 +100,7 @@ impl PdfApp {
         // 欄に入ったら注釈の選びは外す（矢印・Delete が注釈に効かないように）。
         self.annot.selected = None;
         self.form.edit = LineInput::new(self.form.shown(i));
+        self.form.edit.max_chars = self.form.info.fields.get(i).and_then(|f| f.max_len);
         self.field = Field::Form;
     }
 
@@ -512,6 +513,13 @@ impl PdfApp {
 
     /// 上部の帯（計算・検証は動かない／XFA は記入できない）。
     pub(crate) fn form_banner(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.field == Field::Form
+            && self.form.edit.clipped
+            && let Some(max) = self.form.edit.max_chars
+        {
+            let text = format!("この欄は {max} 文字までです。超えた分は入れていません");
+            return Some(notice::message(notice::Kind::Info, text));
+        }
         let b = self.form.banner()?;
         Some(
             notice::message(notice::Kind::Info, b.text).when(b.closable, |d| {

@@ -20,6 +20,10 @@ pub struct LineInput {
     anchor: Option<usize>,
     /// 元に戻す先（直す前の文字とカーソル）。
     history: Vec<(String, usize)>,
+    /// 入れられる文字数（`char` の数）の上限。超える分は入れない。
+    pub max_chars: Option<usize>,
+    /// 直前の入力が上限で切られた（画面で知らせる）。
+    pub clipped: bool,
 }
 
 /// `i`（境目）の次の書記素の境目。末尾なら `s.len()`。
@@ -63,11 +67,14 @@ impl LineInput {
             marked: None,
             anchor: None,
             history: Vec::new(),
+            max_chars: None,
+            clipped: false,
         }
     }
 
     /// 直す前の姿を控える（変換中の書き換えは控えない）。
     fn remember(&mut self) {
+        self.clipped = false;
         if self.marked.is_none() {
             // shortcut: 1行の欄なので 100 回分だけ持つ。
             if self.history.len() == 100 {
@@ -296,10 +303,26 @@ impl LineInput {
     fn insert(&mut self, range: Option<Range<usize>>, text: &str, newline: bool) {
         self.remember();
         let r = self.target(range);
-        let text: String = text
+        let mut text: String = text
             .chars()
             .filter(|&c| !c.is_control() || (newline && c == '\n'))
             .collect();
+        if let Some(max) = self.max_chars {
+            let mut room =
+                max.saturating_sub(self.text.chars().count() - self.text[r.clone()].chars().count());
+            let fit = text
+                .graphemes(true)
+                .take_while(|g| {
+                    let n = g.chars().count();
+                    let ok = n <= room;
+                    room = room.saturating_sub(n);
+                    ok
+                })
+                .map(str::len)
+                .sum();
+            self.clipped = fit < text.len();
+            text.truncate(fit);
+        }
         self.cursor = r.start + text.len();
         self.text.replace_range(r, &text);
         self.marked = None;
@@ -369,6 +392,8 @@ impl LineInput {
             cursor: at(self.cursor),
             anchor: self.anchor.map(at),
             history: Vec::new(),
+            max_chars: self.max_chars,
+            clipped: self.clipped,
         }
     }
 }
@@ -466,6 +491,22 @@ mod tests {
         e.set_marked(None, "き");
         e.unmark();
         assert_eq!(e.committed(), "axb!き");
+    }
+
+    #[test]
+    fn line_input_max_chars_clips_what_does_not_fit() {
+        let mut l = LineInput::new("ab");
+        l.max_chars = Some(3);
+        l.replace(None, "cd");
+        assert_eq!((l.text(), l.clipped), ("abc", true));
+        l.backspace();
+        assert!(!l.clipped);
+        l.set_marked(None, "かんじ");
+        l.replace(None, "漢字");
+        assert_eq!((l.text(), l.clipped), ("ab漢", true));
+        l.select_all();
+        l.replace(None, "xyz");
+        assert_eq!((l.text(), l.clipped), ("xyz", false));
     }
 
     #[test]

@@ -446,3 +446,13 @@ fn form_ui_rotated_unchanged_field_keeps_the_page_appearance() {
     assert_eq!(s.set_text(0, EDIT, "w"), Ok(()));
     assert!(!s.keeps_appearance(0, 0, 0));
 }
+
+#[test]
+fn form_ui_an_over_limit_value_can_be_left_unchanged() {
+    let mut f = field("t", FieldKind::Text, 0, [0.0; 4]);
+    f.max_len = Some(2);
+    f.value = "abc".into();
+    let mut s = state(vec![f]);
+    assert_eq!(s.set_text(0, EDIT, "abc"), Ok(()));
+    assert_eq!(s.set_text(0, EDIT, "abcd"), Err(Reject::TooLong));
+}

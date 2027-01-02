@@ -1313,15 +1313,13 @@ fn limited_form(name: &str) -> Win<PdfApp> {
 }
 
 #[test]
-fn window_form_over_limit_keeps_the_typed_text() {
+fn window_form_typing_stops_at_the_limit_and_the_field_can_be_left() {
     let mut win = limited_form("form-limit");
     let at = on_page(&win, 100., 160.);
     double_click(&mut win, at);
     win.typ("abcd");
-    win.keys("tab");
-    assert!(win.read(|v| v.field == crate::Field::Form && v.form.edit.text() == "abcd"));
-    assert!(win.read(|v| v.annot.status.is_some()));
-    win.keys("backspace enter");
+    assert!(win.read(|v| v.form.edit.text() == "abc" && v.form.edit.clipped));
+    win.keys("enter");
     assert!(win.read(|v| v.field == crate::Field::None && v.form.value(0) == "abc"));
     // Esc は打ちかけを捨てる。
     double_click(&mut win, at);

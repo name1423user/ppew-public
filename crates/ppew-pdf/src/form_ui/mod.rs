@@ -402,7 +402,10 @@ impl FormState {
         if f.kind != FieldKind::Text {
             return Err(Reject::WrongKind);
         }
-        check_text(text, f.max_len)?;
+        // 元から上限を超えている値も、変えずに出られるようにする。
+        if self.shown(idx) != text {
+            check_text(text, f.max_len)?;
+        }
         // 改行を揃えただけなら元のままにする。
         let text = if self.shown(idx) == text {
             self.value(idx).to_string()
